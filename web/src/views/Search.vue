@@ -1,0 +1,66 @@
+<script setup lang="ts">
+import { ref, onMounted } from 'vue'
+import { api } from '../api/client'
+import { useAppStore } from '../stores/app'
+import Pager from '../components/Pager.vue'
+
+const store = useAppStore()
+const q = ref(''), actor = ref(''), type = ref(''), year = ref(''), container = ref(''), status = ref('')
+const page = ref(1), size = ref(20), data = ref<any>({ items: [], total: 0 }), loading = ref(false)
+
+async function search() {
+  loading.value = true
+  try {
+    const params = new URLSearchParams({ q: q.value, page: '' + page.value, size: '' + size.value })
+    for (const [k, v] of Object.entries({ actor: actor.value, type: type.value, year: year.value, container: container.value, status: status.value }))
+      if (v) params.set(k, v)
+    data.value = await api.get('/api/search/works?' + params)
+  } catch (e) { store.error(e) } finally { loading.value = false }
+}
+onMounted(search)
+function resetSearch() { page.value = 1; search() }
+async function exportResult() {
+  try {
+    const res = await fetch('/api/search/export?q=' + encodeURIComponent(q.value), { credentials: 'same-origin' })
+    const blob = await res.blob()
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'search-result.json'; a.click()
+  } catch (e) { store.error(e) }
+}
+const statusLabel: Record<string, string> = { Organized: '已整理', Confirmed: '已确认', Pending: '待匹配', Unknown: '未知' }
+</script>
+<template>
+  <div>
+    <h2 style="margin-top:0">媒体文件检索 <span class="small muted">FTS5 · 每部剧集/电影一行</span></h2>
+    <div class="card">
+      <div class="toolbar">
+        <input v-model="q" class="grow" type="text" placeholder="输入片名、剧情片段、角色名或主演名（支持单字 / 两字 / 中英混合）" @keyup.enter="resetSearch" />
+        <button class="btn primary" :disabled="loading" @click="resetSearch">检索</button>
+        <button class="btn" @click="exportResult">导出</button>
+      </div>
+      <div class="toolbar">
+        <select v-model="type" @change="resetSearch"><option value="">全部类型</option><option value="movie">电影</option><option value="tv">剧集</option><option value="anime">动画</option></select>
+        <input v-model="year" type="text" placeholder="年份" style="width:90px" @change="resetSearch" />
+        <input v-model="actor" type="text" placeholder="主演 / 角色" style="width:150px" @change="resetSearch" />
+        <input v-model="container" type="text" placeholder="容器 mkv" style="width:120px" @change="resetSearch" />
+        <select v-model="status" @change="resetSearch"><option value="">全部状态</option><option value="Confirmed">已匹配</option><option value="Organized">已整理</option><option value="Pending">待匹配</option></select>
+      </div>
+      <div class="toolbar"><span class="small muted">共 {{ data.total }} 部作品</span></div>
+      <div v-if="!data.items.length" class="empty">没有匹配结果。可先到「文件清单」触发扫描并完成匹配。</div>
+      <table v-else>
+        <thead><tr><th>片名</th><th>命中片名</th><th>发行日期</th><th>简介</th><th>主演</th><th>角色</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr v-for="r in data.items" :key="r.key">
+            <td>{{ r.parsedTitle }}</td>
+            <td><div v-html="r.hitTitle || '—'"></div></td>
+            <td class="small">{{ r.releaseDate || '—' }}</td>
+            <td class="small">{{ r.overview || '—' }}</td>
+            <td class="small">{{ r.cast || '—' }}</td>
+            <td class="small">{{ r.roles || '—' }}</td>
+            <td class="small"><span class="tag" :class="r.status === 'Organized' ? 'ok' : ''">{{ statusLabel[r.status] || r.status }}</span><div class="muted small" v-if="r.fileCount > 1">{{ r.fileCount }} 个文件</div></td>
+          </tr>
+        </tbody>
+      </table>
+      <Pager :total="data.total" v-model:page="page" v-model:page-size="size" @update:page="search" />
+    </div>
+  </div>
+</template>

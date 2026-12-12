@@ -1,0 +1,164 @@
+using System.Text.Json;
+using MediaLib;
+using MediaLib.Auth;
+using MediaLib.Config;
+using MediaLib.Data;
+using MediaLib.Endpoints;
+using MediaLib.Hubs;
+using MediaLib.Infrastructure;
+using MediaLib.Services;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http.Json;
+using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging.Console;
+
+var builder = WebApplication.CreateBuilder(args);
+if (Environment.GetEnvironmentVariable("MEDIALIB_AS_SERVICE") == "true")
+    builder.Host.UseWindowsService();
+
+// 运行日志：控制台维持原级别，另写入按自然日分割的 .log 文件（默认 Debug 级）。
+var logDirectory = AppPaths.Resolve(builder.Configuration["MediaLib:LogDirectory"] ?? "app_data/logs");
+var fileLogLevel = Enum.TryParse<LogLevel>(builder.Configuration["MediaLib:FileLogLevel"], true, out var parsedLevel)
+    ? parsedLevel
+    : LogLevel.Debug;
+builder.Logging.ClearProviders();
+builder.Logging.SetMinimumLevel(LogLevel.Debug);
+builder.Logging.AddConsole(options => options.FormatterName = "safe");
+builder.Logging.AddConsoleFormatter<SafeConsoleFormatter, SafeConsoleFormatterOptions>();
+builder.Logging.AddFilter<ConsoleLoggerProvider>((category, level) =>
+    level >= (category.StartsWith("Microsoft.AspNetCore", StringComparison.OrdinalIgnoreCase) ? LogLevel.Warning : LogLevel.Information));
+builder.Logging.AddFilter<DailyFileLoggerProvider>((_, level) => level >= fileLogLevel);
+builder.Logging.AddProvider(new DailyFileLoggerProvider(logDirectory));
+
+builder.Services.Configure<JsonOptions>(o =>
+{
+    o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+    o.SerializerOptions.WriteIndented = false;
+});
+
+var keysPath = AppPaths.Resolve(builder.Configuration.GetSection("MediaLib:DataProtectionKeys").Value ?? "app_data/keys");
+Directory.CreateDirectory(keysPath);
+builder.Services.AddDataProtection()
+    .PersistKeysToFileSystem(new DirectoryInfo(keysPath))
+    .SetApplicationName("MediaLib");
+
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(o =>
+    {
+        o.Cookie.Name = "medialib.auth";
+        o.Cookie.HttpOnly = true;
+        o.Cookie.SameSite = SameSiteMode.Lax;
+        o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        o.LoginPath = "/login";
+        o.AccessDeniedPath = "/403";
+        o.ExpireTimeSpan = TimeSpan.FromDays(7);
+    });
+builder.Services.AddAuthorization();
+builder.Services.AddSignalR();
+builder.Services.AddHttpClient();
+
+builder.Services.AddSingleton<Db>();
+builder.Services.AddSingleton<ConfigService>();
+builder.Services.AddSingleton<AuthService>();
+builder.Services.AddSingleton<ParserService>();
+builder.Services.AddSingleton<ScanService>();
+builder.Services.AddSingleton<TmdbClient>();
+builder.Services.AddSingleton<AnidbClient>();
+builder.Services.AddSingleton<MatchService>();
+builder.Services.AddSingleton<CatalogService>();
+builder.Services.AddSingleton<SearchService>();
+builder.Services.AddSingleton<PlanService>();
+builder.Services.AddSingleton<ReorganizeService>();
+builder.Services.AddSingleton<MaintenanceService>();
+builder.Services.AddSingleton<RestartSupervisor>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<TaskQueue>());
+builder.Services.AddSingleton<TaskQueue>();
+builder.Services.AddSingleton<WatchService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<WatchService>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<MaintenanceService>());
+
+var app = builder.Build();
+
+var db = app.Services.GetRequiredService<Db>();
+await db.InitAsync();
+var cfg = app.Services.GetRequiredService<ConfigService>();
+var appliedPendingConfigs = await cfg.InitializeAsync();
+if (appliedPendingConfigs > 0) app.Logger.LogInformation("启动后已确认 {Count} 项待重启配置生效", appliedPendingConfigs);
+await app.Services.GetRequiredService<AuthService>().InitializeAsync();
+
+// 兼容历史数据：旧版整理会把源文件路径改写为目标路径，启动时依据批次快照幂等恢复源路径，
+// 使文件清单始终反映源目录扫描结果（整理状态仅以 organize_state 标记）。
+var restoredPaths = await app.Services.GetRequiredService<ReorganizeService>().RestoreSourcePathsAsync();
+if (restoredPaths > 0) app.Logger.LogInformation("已恢复 {Count} 条被整理改写的历史源文件路径", restoredPaths);
+
+// 兼容历史数据：旧版只保存发行年份，从候选响应中回填完整发行日期
+var backfilledDates = await app.Services.GetRequiredService<CatalogService>().BackfillReleaseDatesAsync();
+if (backfilledDates > 0) app.Logger.LogInformation("已回填 {Count} 部作品的发行日期", backfilledDates);
+
+app.UseExceptionHandler(errorApp => errorApp.Run(async ctx =>
+{
+    var ex = ctx.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
+    ctx.Response.ContentType = "application/json; charset=utf-8";
+    if (ex is AppException ae)
+    {
+        ctx.Response.StatusCode = ae.Status;
+        await ctx.Response.WriteAsJsonAsync(new { errorClass = ae.ErrorClass, message = ae.Message, traceId = ctx.TraceIdentifier, retryable = ae.Retryable });
+    }
+    else
+    {
+        ctx.Response.StatusCode = 500;
+        await ctx.Response.WriteAsJsonAsync(new { errorClass = "E-INDEX", message = "服务器内部错误，请查看日志", traceId = ctx.TraceIdentifier, retryable = true });
+        app.Logger.LogError(ex, "未处理异常");
+    }
+}));
+
+// 业务异常（AppException）属于可预期结果：在框架异常处理器之后、终节点之前捕获，
+// 直接写出结构化响应，避免产生误导性的 "unhandled exception" 错误日志。
+app.Use(async (ctx, next) =>
+{
+    try
+    {
+        await next();
+    }
+    catch (AppException ae)
+    {
+        if (ctx.Response.HasStarted) throw;
+        ctx.Response.StatusCode = ae.Status;
+        ctx.Response.ContentType = "application/json; charset=utf-8";
+        await ctx.Response.WriteAsJsonAsync(new
+        {
+            errorClass = ae.ErrorClass,
+            message = ae.Message,
+            traceId = ctx.TraceIdentifier,
+            retryable = ae.Retryable
+        });
+    }
+});
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapHub<ProgressHub>("/hubs/progress");
+app.MapGet("/health/live", () => Results.Text("OK", "text/plain"));
+app.MapGet("/health/ready", async (MaintenanceService m) => Results.Json(await m.HealthAsync()));
+MediaLib.Endpoints.Api.MapAll(app);
+
+var webRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "wwwroot"));
+if (Directory.Exists(webRoot))
+{
+    var provider = new FileExtensionContentTypeProvider();
+    provider.Mappings[".js"] = "application/javascript";
+    app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(webRoot) });
+    app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(webRoot), ContentTypeProvider = provider });
+    app.MapFallback(async ctx =>
+    {
+        var indexPath = Path.Combine(webRoot, "index.html");
+        if (File.Exists(indexPath)) await ctx.Response.SendFileAsync(indexPath);
+        else ctx.Response.StatusCode = 404;
+    });
+}
+
+app.Logger.LogInformation("MediaLib 已启动，监听 {Urls}", string.Join(", ", builder.WebHost.GetSetting("urls") ?? "默认端口"));
+await app.RunAsync();

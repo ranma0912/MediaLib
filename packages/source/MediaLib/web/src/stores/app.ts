@@ -1,0 +1,78 @@
+import { defineStore } from 'pinia'
+import { api, ApiFailure } from '../api/client'
+
+export interface Progress {
+  taskId: string
+  type: string
+  percent: number
+  stage: string
+  processed: number
+  total: number
+  state: string
+}
+
+export const useAppStore = defineStore('app', {
+  state: () => ({
+    user: { authenticated: false, user: '', role: 'R1', display: '' },
+    ready: false,
+    progress: {} as Record<string, Progress>,
+    alerts: [] as string[],
+    pendingRestart: false,
+    configVersion: 0
+  }),
+  getters: {
+    can: (s) => (permission: string) => {
+      const matrix: Record<string, string[]> = {
+        view: ['R1', 'R2', 'R3', 'R4'],
+        export: ['R1', 'R2', 'R3', 'R4'],
+        match: ['R2', 'R4'],
+        organize: ['R3', 'R4'],
+        watch: ['R4'],
+        config: ['R4'],
+        audit: ['R4']
+      }
+      return (matrix[permission] || []).includes(s.user.role)
+    },
+    activeTasks: (s) => Object.values(s.progress).filter((p) => p.state === 'Running' || p.state === 'Queued').length
+  },
+  actions: {
+    async init() {
+      try {
+        this.user = await api.get('/api/auth/status')
+        if (this.user.authenticated) {
+          const config = await api.get('/api/config').catch(() => null)
+          if (config) {
+            this.pendingRestart = config.pendingRestart
+            this.configVersion = config.version
+          }
+        }
+      } finally { this.ready = true }
+    },
+    async login(userName: string, password: string) {
+      const r: any = await api.post('/api/auth/login', { userName, password })
+      this.user = {
+        authenticated: true,
+        user: r?.user || r?.userName || userName,
+        role: r?.role || 'R1',
+        display: r?.display || r?.userName || userName
+      }
+    },
+    async logout() {
+      await api.post('/api/auth/logout')
+      this.user = { authenticated: false, user: '', role: 'R1', display: '' }
+    },
+    pushProgress(p: Progress) {
+      this.progress[p.taskId] = p
+      if (p.state === 'Completed' || p.state === 'Failed') {
+        setTimeout(() => { delete this.progress[p.taskId] }, 15000)
+      }
+    },
+    notify(message: string) {
+      this.alerts.push(message)
+      setTimeout(() => { this.alerts = this.alerts.filter((x) => x !== message) }, 6000)
+    },
+    error(e: any) {
+      this.notify(e instanceof ApiFailure ? `${e.errorClass}: ${e.message}` : String(e?.message || e))
+    }
+  }
+})

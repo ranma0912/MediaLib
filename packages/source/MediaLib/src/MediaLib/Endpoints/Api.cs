@@ -1,0 +1,636 @@
+using System.Text.Json;
+using MediaLib.Auth;
+using MediaLib.Config;
+using MediaLib.Data;
+using MediaLib.Infrastructure;
+using MediaLib.Models;
+using MediaLib.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using System.Security.Claims;
+
+namespace MediaLib.Endpoints;
+
+public static class Api
+{
+    public static IResult Ok(object data, HttpContext ctx) => Results.Json(new
+    {
+        data,
+        traceId = ctx.TraceIdentifier,
+        serverTimeUtc = DateTime.UtcNow.ToString("o")
+    });
+
+    private static string S(JsonElement e, string k, string def = "") => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? def : def;
+    private static long L(JsonElement e, string k, long def = 0) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(k, out var v) && v.TryGetInt64(out var n) ? n : def;
+    private static bool B(JsonElement e, string k, bool def = false) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(k, out var v) && (v.ValueKind == JsonValueKind.True || v.ValueKind == JsonValueKind.False) ? v.GetBoolean() : def;
+    private static List<long> Ls(JsonElement e, string k) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Array
+        ? v.EnumerateArray().Where(x => x.TryGetInt64(out _)).Select(x => x.GetInt64()).ToList() : new();
+    private static Dictionary<string, string> Dict(JsonElement e, string k) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Object
+        ? v.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.ToString()) : new();
+    private static async Task<JsonElement> Body(HttpContext ctx)
+    {
+        try { return await ctx.Request.ReadFromJsonAsync<JsonElement>(); }
+        catch { return default; }
+    }
+    private static string Q(HttpContext ctx, string key, string def = "") => ctx.Request.Query[key].FirstOrDefault() ?? def;
+    private static int Qi(HttpContext ctx, string key, int def) => int.TryParse(Q(ctx, key), out var v) ? v : def;
+
+    public static void MapAll(WebApplication app)
+    {
+        MapAuth(app);
+        MapQuery(app);
+        MapWorkflow(app);
+        MapOps(app);
+        MapSystem(app);
+    }
+
+    private static void MapSystem(WebApplication app)
+    {
+        app.MapGet("/api/system/restart-info", (HttpContext ctx, RestartSupervisor supervisor) =>
+        {
+            ctx.Require("config");
+            return Ok(new
+            {
+                mode = supervisor.Mode,
+                serviceName = supervisor.ServiceName,
+                pending = false
+            }, ctx);
+        });
+
+        app.MapPost("/api/system/restart", async (HttpContext ctx, RestartSupervisor supervisor, TaskQueue queue, AuthService auth, IHostApplicationLifetime lifetime) =>
+        {
+            ctx.Require("config");
+            var b = await Body(ctx);
+            var force = B(b, "force");
+
+            var active = await queue.CountActiveAsync();
+            if (active > 0 && !force)
+                throw new AppException("E-STATE", $"当前有 {active} 个任务正在执行，请等待完成后再重启；如确需立即重启请使用强制选项", 409);
+
+            if (!supervisor.TryBegin())
+                throw new AppException("E-STATE", "已有重启任务正在执行，请勿重复提交", 409);
+
+            try
+            {
+                var script = supervisor.Prepare();
+                var mode = supervisor.Mode;
+                await auth.AuditAsync(ctx, "重启服务", mode, force ? "已调度(强制)" : "已调度");
+
+                // 先启动分离式 helper，再安排本次进程退出，确保响应能正常返回给前端。
+                supervisor.Launch(script);
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(300);
+                    lifetime.StopApplication();
+                });
+
+                return Ok(new
+                {
+                    scheduled = true,
+                    mode,
+                    serviceName = supervisor.ServiceName,
+                    activeTasks = active,
+                    message = "服务正在重启，页面将在恢复后自动刷新"
+                }, ctx);
+            }
+            catch
+            {
+                supervisor.Reset();
+                throw;
+            }
+        });
+    }
+
+    private static void MapAuth(WebApplication app)
+    {
+        app.MapPost("/api/auth/login", async (HttpContext ctx, AuthService auth) =>
+        {
+            var b = await Body(ctx);
+            var user = await auth.VerifyAsync(S(b, "userName"), S(b, "password"));
+            if (user == null) throw new AppException("E-AUTH", "用户名或密码错误", 401);
+            var claims = new List<Claim>
+            {
+                new(ClaimTypes.Name, (string)user["user_name"]),
+                new("role", (string)user["role"]),
+                new("display", user["display_name"] as string ?? (string)user["user_name"])
+            };
+            var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
+            await ctx.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity),
+                new AuthenticationProperties { IsPersistent = true, ExpiresUtc = DateTimeOffset.UtcNow.AddDays(7) });
+            await auth.AuditAsync(ctx, "登录", (string)user["user_name"], "成功");
+            return Ok(new { authenticated = true, user = (string)user["user_name"], userName = (string)user["user_name"], role = (string)user["role"], display = user["display_name"] }, ctx);
+        }).AllowAnonymous();
+
+        app.MapPost("/api/auth/change-password", async (HttpContext ctx, AuthService auth) =>
+        {
+            ctx.Require("view");
+            var b = await Body(ctx);
+            var name = ctx.User.Identity?.Name ?? "";
+            var ok = await auth.ChangePasswordAsync(name, S(b, "oldPassword"), S(b, "newPassword"));
+            if (!ok) throw new AppException("E-AUTH", "原密码错误或新密码为空", 400);
+            await auth.AuditAsync(ctx, "修改密码", name, "成功");
+            return Ok(new { changed = true }, ctx);
+        });
+
+        app.MapPost("/api/auth/logout", async (HttpContext ctx, AuthService auth) =>
+        {
+            await ctx.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            return Ok(new { loggedOut = true }, ctx);
+        });
+
+        app.MapGet("/api/auth/status", (HttpContext ctx) => Ok(new
+        {
+            authenticated = ctx.User.Identity?.IsAuthenticated ?? false,
+            user = ctx.User.Identity?.Name ?? "",
+            role = ctx.User.Role(),
+            display = ctx.User.Display()
+        }, ctx)).AllowAnonymous();
+
+        app.MapGet("/api/roles", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("config");
+            return Ok(await db.QueryAsync("SELECT id,user_name,role,display_name FROM app_users ORDER BY id"), ctx);
+        });
+        app.MapPut("/api/roles", async (HttpContext ctx, Db db, AuthService auth) =>
+        {
+            ctx.Require("config");
+            var b = await Body(ctx);
+            await db.ExecuteAsync("UPDATE app_users SET role=$p0 WHERE id=$p1", S(b, "role"), L(b, "id"));
+            await auth.AuditAsync(ctx, "角色分配", S(b, "role"), "成功");
+            return Ok(new { updated = true }, ctx);
+        });
+        app.MapPost("/api/users", async (HttpContext ctx, AuthService auth) =>
+        {
+            ctx.Require("config");
+            var b = await Body(ctx);
+            var ok = await auth.CreateUserAsync(S(b, "userName"), S(b, "password"), S(b, "role", "R1"), S(b, "display"));
+            await auth.AuditAsync(ctx, "创建用户", S(b, "userName"), ok ? "成功" : "已存在");
+            return Ok(new { created = ok }, ctx);
+        });
+        app.MapGet("/api/audit", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("audit");
+            return Ok(await db.QueryAsync("SELECT * FROM audit_logs ORDER BY at DESC LIMIT $p0", Math.Clamp(Qi(ctx, "size", 100000), 1, 1000000)), ctx);
+        });
+    }
+
+    private static void MapQuery(WebApplication app)
+    {
+        app.MapGet("/api/dashboard", async (HttpContext ctx, MaintenanceService maintenance, WatchService watch, TaskQueue queue, Db db) =>
+        {
+            ctx.Require("view");
+            var health = await maintenance.HealthAsync();
+            return Ok(new
+            {
+                health,
+                watchers = watch.Health(),
+                activeTasks = await queue.CountActiveAsync(),
+                recentAlerts = await db.QueryAsync("SELECT * FROM task_logs WHERE level IN ('Error','Critical') ORDER BY created_at DESC LIMIT 10"),
+                compliance = new
+                {
+                    statement = "本产品使用 TMDB API，但未经 TMDB 认可或认证。",
+                    logoLink = "https://www.themoviedb.org"
+                }
+            }, ctx);
+        });
+
+        app.MapGet("/api/search", async (HttpContext ctx, SearchService search) =>
+        {
+            ctx.Require("view");
+            return Ok(await search.SearchAsync(Q(ctx, "q"), Q(ctx, "type"),
+                int.TryParse(Q(ctx, "year"), out var y) ? y : null, Q(ctx, "container"), Q(ctx, "volume"),
+                Q(ctx, "status"), Q(ctx, "actor"), Qi(ctx, "page", 1), Qi(ctx, "size", 20), Q(ctx, "sort", "relevance")), ctx);
+        });
+        app.MapGet("/api/search/works", async (HttpContext ctx, SearchService search) =>
+        {
+            ctx.Require("view");
+            return Ok(await search.SearchWorksAsync(Q(ctx, "q"), Q(ctx, "type"),
+                int.TryParse(Q(ctx, "year"), out var y) ? y : null, Q(ctx, "container"), Q(ctx, "volume"),
+                Q(ctx, "status"), Q(ctx, "actor"), Qi(ctx, "page", 1), Qi(ctx, "size", 20), Q(ctx, "sort", "relevance")), ctx);
+        });
+        app.MapGet("/api/search/suggest", async (HttpContext ctx, SearchService search) =>
+        {
+            ctx.Require("view");
+            return Ok(await search.SuggestAsync(Q(ctx, "field", "title")), ctx);
+        });
+        app.MapGet("/api/search/export", async (HttpContext ctx, SearchService search) =>
+        {
+            ctx.Require("export");
+            var data = await search.SearchAsync(Q(ctx, "q"), Q(ctx, "type"), null, Q(ctx, "container"), Q(ctx, "volume"),
+                Q(ctx, "status"), Q(ctx, "actor"), 1, 100, "title");
+            ctx.Response.Headers["Content-Disposition"] = "attachment; filename=search-result.json";
+            return Results.Json(data);
+        });
+
+        app.MapGet("/api/files", async (HttpContext ctx, Db db, ParserService parser) =>
+        {
+            ctx.Require("view");
+            var root = Q(ctx, "root"); var state = Q(ctx, "state");
+            var rows = await db.QueryAsync(@"SELECT * FROM media_files
+              WHERE ($p0='' OR path LIKE $p0 || '%') AND ($p1='' OR scan_state=$p1)
+              ORDER BY id DESC LIMIT $p2 OFFSET $p3", root, state, Qi(ctx, "size", 50), (Qi(ctx, "page", 1) - 1) * Qi(ctx, "size", 50));
+            var data = rows.Select(f =>
+            {
+                var p = parser.Parse((string)f["path"]);
+                var d = new Dictionary<string, object>(f, StringComparer.OrdinalIgnoreCase)
+                {
+                    ["parsed_title"] = p.Candidates.FirstOrDefault() ?? "",
+                    ["parsed_season"] = p.Season,
+                    ["parsed_episode"] = p.Episode,
+                    ["parsed_type"] = p.Type
+                };
+                return d;
+            }).ToList();
+            return Ok(data, ctx);
+        });
+        app.MapGet("/api/files/{id:long}", async (long id, HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            var f = await db.FirstAsync("SELECT * FROM media_files WHERE id=$p0", id);
+            if (f == null) throw new AppException("E-FILE", "文件不存在", 404);
+            return Ok(f, ctx);
+        });
+        app.MapGet("/api/files/{id:long}/match", async (long id, HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(await db.QueryAsync(@"SELECT m.*,w.title,w.original_title,w.overview,w.year,w.type
+              FROM match_records m LEFT JOIN works w ON w.id=m.work_id WHERE m.media_file_id=$p0 ORDER BY m.confidence DESC", id), ctx);
+        });
+        app.MapGet("/api/works", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(await db.QueryAsync("SELECT * FROM works ORDER BY id DESC LIMIT $p0", Qi(ctx, "size", 50)), ctx);
+        });
+        app.MapGet("/api/works/{id:long}/episodes", async (long id, HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(await db.QueryAsync("SELECT * FROM episodes WHERE work_id=$p0 ORDER BY season_no,episode_no", id), ctx);
+        });
+        app.MapGet("/api/works/{id:long}/cast", async (long id, HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(await db.QueryAsync(@"SELECT p.name,r.role_name,p.external_id FROM roles r JOIN persons p ON p.id=r.person_id
+              WHERE r.work_id=$p0 AND TRIM(p.name)<>'' AND TRIM(COALESCE(r.role_name,''))<>''
+              GROUP BY p.name,r.role_name ORDER BY MIN(r.id)", id), ctx);
+        });
+        app.MapPatch("/api/works/{id:long}", async (long id, HttpContext ctx, Db db, AuthService auth) =>
+        {
+            ctx.Require("match");
+            var b = await Body(ctx);
+            await db.ExecuteAsync("UPDATE works SET title=COALESCE($p0,title),overview=COALESCE($p1,overview),protected_fields=$p2 WHERE id=$p3",
+                string.IsNullOrEmpty(S(b, "title")) ? null : S(b, "title"),
+                string.IsNullOrEmpty(S(b, "overview")) ? null : S(b, "overview"), S(b, "protectedFields", "[]"), id);
+            await auth.AuditAsync(ctx, "字段编辑", "work:" + id, "成功");
+            return Ok(new { updated = true }, ctx);
+        });
+
+        app.MapGet("/api/caches", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(await db.QueryAsync("SELECT id,cache_type,source,cache_key,external_id,fetched_at,expires_at,hit_count FROM cache_entries ORDER BY fetched_at DESC LIMIT $p0", Math.Clamp(Qi(ctx, "size", 100000), 1, 1000000)), ctx);
+        });
+        app.MapDelete("/api/caches/{id:long}", async (long id, HttpContext ctx, Db db) =>
+        {
+            ctx.Require("config");
+            return Ok(new { deleted = await db.ExecuteAsync("DELETE FROM cache_entries WHERE id=$p0", id) }, ctx);
+        });
+        app.MapPost("/api/caches/refresh", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("config");
+            return Ok(new { deleted = await db.ExecuteAsync("DELETE FROM cache_entries") }, ctx);
+        });
+    }
+
+    private static void MapWorkflow(WebApplication app)
+    {
+        app.MapPost("/api/scans", async (HttpContext ctx, TaskQueue queue, ScanService scan) =>
+        {
+            ctx.Require("organize");
+            var b = await Body(ctx);
+            var incremental = B(b, "incremental", true);
+            var clear = B(b, "clear", false);
+            var id = await queue.EnqueueAsync("Scan", (c, ct) => scan.ScanAsync(incremental, c, ct, clear), ctx.User.Identity.Name,
+                clear ? "scan-full-rebuild" : "scan");
+            return Ok(new { taskId = id }, ctx);
+        });
+        app.MapGet("/api/scan-reports", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(await db.QueryAsync("SELECT * FROM task_logs WHERE task_type='Scan' ORDER BY id DESC LIMIT $p0", Math.Clamp(Qi(ctx, "size", 100000), 1, 1000000)), ctx);
+        });
+
+        app.MapGet("/api/matches/pending", async (HttpContext ctx, MatchService matches) =>
+        {
+            ctx.Require("view");
+            return Ok(await matches.PendingAsync(Qi(ctx, "page", 1), Qi(ctx, "size", 50)), ctx);
+        });
+        app.MapPost("/api/matches/search", async (HttpContext ctx, MatchService matches, ConfigService cfg) =>
+        {
+            ctx.Require("match");
+            var b = await Body(ctx);
+            matches.SetCacheDays(cfg.Current.CacheTtlDays);
+            var items = await matches.SearchForFileAsync(L(b, "fileId"), S(b, "title"), ctx.RequestAborted);
+            return Ok(new { candidates = items }, ctx);
+        });
+        app.MapPost("/api/matches/auto", async (HttpContext ctx, MatchService matches, ConfigService cfg) =>
+        {
+            ctx.Require("match");
+            matches.SetCacheDays(cfg.Current.CacheTtlDays);
+            return Ok(await matches.AutoProcessAsync(ctx.User.Identity.Name, ctx.RequestAborted), ctx);
+        });
+        app.MapPost("/api/matches/{id:long}/confirm", async (long id, HttpContext ctx, MatchService matches, AuthService auth) =>
+        {
+            ctx.Require("match");
+            var b = await Body(ctx);
+            var result = await matches.ConfirmAsync(id, Dict(b, "edits"), ctx.User.Identity.Name);
+            await auth.AuditAsync(ctx, "匹配确认", id.ToString(), "成功");
+            return Ok(result, ctx);
+        });
+        app.MapPost("/api/matches/{id:long}/ignore", async (long id, HttpContext ctx, MatchService matches) =>
+        {
+            ctx.Require("match");
+            return Ok(new { ignored = await matches.IgnoreAsync(id) }, ctx);
+        });
+        // 批量/单个跳过：将待办文件标记为 Skipped，不做入库。body: { fileIds: number[] }
+        app.MapPost("/api/matches/skip", async (HttpContext ctx, MatchService matches) =>
+        {
+            ctx.Require("match");
+            var b = await Body(ctx);
+            var ids = Ls(b, "fileIds");
+            var skipped = await matches.SkipFilesAsync(ids, ctx.User.Identity.Name);
+            return Ok(new { skipped, requested = ids.Count }, ctx);
+        });
+        app.MapPost("/api/matches/{id:long}/retry", async (long id, HttpContext ctx, Db db, MatchService matches, ConfigService cfg) =>
+        {
+            ctx.Require("match");
+            var row = await db.FirstAsync("SELECT media_file_id FROM match_records WHERE id=$p0", id);
+            if (row == null) throw new AppException("E-FILE", "记录不存在", 404);
+            matches.SetCacheDays(cfg.Current.CacheTtlDays);
+            await db.ExecuteAsync("DELETE FROM cache_entries WHERE cache_key LIKE $p0", "%" + id + "%");
+            var items = await matches.SearchForFileAsync(Convert.ToInt64(row["media_file_id"]), null, ctx.RequestAborted);
+            return Ok(new { candidates = items }, ctx);
+        });
+
+        app.MapGet("/api/plans", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(await db.QueryAsync("SELECT * FROM plan_sets ORDER BY id DESC LIMIT $p0", Math.Clamp(Qi(ctx, "size", 100000), 1, 1000000)), ctx);
+        });
+        app.MapGet("/api/plans/confirmed", async (HttpContext ctx, PlanService plans) =>
+        {
+            ctx.Require("view");
+            return Ok(await plans.ListConfirmedAsync(Q(ctx, "template", "series"), Qi(ctx, "page", 1), Qi(ctx, "size", 20)), ctx);
+        });
+        app.MapGet("/api/plans/{id:long}", async (long id, HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(new
+            {
+                planSetId = id,
+                items = await db.QueryAsync("SELECT * FROM reorganize_plans WHERE plan_set_id=$p0", id),
+                set = await db.FirstAsync("SELECT * FROM plan_sets WHERE id=$p0", id)
+            }, ctx);
+        });
+        app.MapPost("/api/plans", async (HttpContext ctx, PlanService plans, WatchService watch) =>
+        {
+            ctx.Require("view");
+            var b = await Body(ctx);
+            var plan = await plans.CreateAsync(Ls(b, "fileIds"), S(b, "strategy"), S(b, "template"), S(b, "trigger", "manual"), ctx.RequestAborted);
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(plan));
+            watch.Suppress(doc.RootElement.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("targetPath").GetString()!));
+            return Ok(plan, ctx);
+        });
+        app.MapPatch("/api/plans/{id:long}/items", async (long id, HttpContext ctx, PlanService plans) =>
+        {
+            ctx.Require("organize");
+            var b = await Body(ctx);
+            await plans.ExcludeAsync(L(b, "planId"), B(b, "excluded", true));
+            return Ok(new { updated = true }, ctx);
+        });
+        app.MapPost("/api/plans/{id:long}/confirm", async (long id, HttpContext ctx, PlanService plans, TaskQueue queue, ReorganizeService reorganize, WatchService watch, Db db) =>
+        {
+            ctx.Require("organize");
+            var b = await Body(ctx);
+            var result = await plans.ConfirmAsync(id, ctx.User.Identity.Name);
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(result));
+            var batchId = doc.RootElement.GetProperty("batchId").GetInt64();
+            var rows = await db.QueryAsync("SELECT target_path FROM reorganize_plans WHERE batch_id=$p0", batchId);
+            watch.Suppress(rows.Select(r => (string)r["target_path"]));
+            var taskId = await queue.EnqueueAsync("Reorganize", (c, ct) => reorganize.ExecuteAsync(batchId, c, ct), ctx.User.Identity.Name, batchId.ToString());
+            return Ok(new { batchId, taskId, autoExecute = B(b, "autoExecute", true) }, ctx);
+        });
+
+        app.MapGet("/api/batches", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(await db.QueryAsync("SELECT * FROM operation_batches ORDER BY id DESC LIMIT $p0", Math.Clamp(Qi(ctx, "size", 100000), 1, 1000000)), ctx);
+        });
+        app.MapGet("/api/batches/{id:long}", async (long id, HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(new
+            {
+                batch = await db.FirstAsync("SELECT * FROM operation_batches WHERE id=$p0", id),
+                items = await db.QueryAsync("SELECT * FROM reorganize_plans WHERE batch_id=$p0", id)
+            }, ctx);
+        });
+        app.MapPost("/api/batches/{id:long}/revoke", async (long id, HttpContext ctx, TaskQueue queue, ReorganizeService reorganize, AuthService auth) =>
+        {
+            ctx.Require("organize");
+            var taskId = await queue.EnqueueAsync("Revoke", (c, ct) => reorganize.RevokeAsync(id, c, ct), ctx.User.Identity.Name, id.ToString());
+            await auth.AuditAsync(ctx, "批次撤销", id.ToString(), "已入队");
+            return Ok(new { taskId }, ctx);
+        });
+        app.MapPost("/api/batches/{id:long}/retry", async (long id, HttpContext ctx, TaskQueue queue, ReorganizeService reorganize) =>
+        {
+            ctx.Require("organize");
+            var taskId = await queue.EnqueueAsync("Reorganize", (c, ct) => reorganize.ExecuteAsync(id, c, ct), ctx.User.Identity.Name, id.ToString());
+            return Ok(new { taskId }, ctx);
+        });
+
+        app.MapGet("/api/tasks", async (HttpContext ctx, TaskQueue queue) =>
+        {
+            ctx.Require("view");
+            return Ok(await queue.ListAsync(Q(ctx, "state"), Qi(ctx, "page", 1), Qi(ctx, "size", 50)), ctx);
+        });
+        app.MapPost("/api/tasks/{id}/cancel", async (string id, HttpContext ctx, TaskQueue queue) =>
+        {
+            ctx.Require("organize");
+            return Ok(new { cancelled = await queue.CancelAsync(id) }, ctx);
+        });
+        app.MapPost("/api/tasks/{id}/pause", async (string id, HttpContext ctx, TaskQueue queue) =>
+        {
+            ctx.Require("organize");
+            await queue.PauseAsync(id); return Ok(new { paused = true }, ctx);
+        });
+        app.MapPost("/api/tasks/{id}/resume", async (string id, HttpContext ctx, TaskQueue queue) =>
+        {
+            ctx.Require("organize");
+            await queue.ResumeAsync(id); return Ok(new { resumed = true }, ctx);
+        });
+    }
+
+    private static void MapOps(WebApplication app)
+    {
+        app.MapGet("/api/watch/events", async (HttpContext ctx, WatchService watch) =>
+        {
+            ctx.Require("view");
+            return Ok(await watch.EventsAsync(Q(ctx, "state"), Qi(ctx, "page", 1), Qi(ctx, "size", 50)), ctx);
+        });
+        app.MapGet("/api/watch/health", (HttpContext ctx, WatchService watch) =>
+        {
+            ctx.Require("view");
+            return Ok(watch.Health(), ctx);
+        });
+        app.MapGet("/api/watch/suppressed", (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(Array.Empty<object>(), ctx);
+        });
+        app.MapPost("/api/watch/reconcile", async (HttpContext ctx, TaskQueue queue, ScanService scan) =>
+        {
+            ctx.Require("watch");
+            var id = await queue.EnqueueAsync("Maintenance", (c, ct) => scan.ScanAsync(true, c, ct), ctx.User.Identity.Name, "manual-reconcile");
+            return Ok(new { taskId = id }, ctx);
+        });
+        app.MapPost("/api/watch/roots/{id}/start", async (string id, HttpContext ctx, ConfigService cfg) =>
+        {
+            ctx.Require("watch");
+            await cfg.UpdateAsync(new() { new("watch", "enabled", "true", "Bool") }, ctx.User.Identity.Name);
+            return Ok(new { enabled = true }, ctx);
+        });
+        app.MapPost("/api/watch/roots/{id}/stop", async (string id, HttpContext ctx, ConfigService cfg) =>
+        {
+            ctx.Require("watch");
+            await cfg.UpdateAsync(new() { new("watch", "enabled", "false", "Bool") }, ctx.User.Identity.Name);
+            return Ok(new { enabled = false }, ctx);
+        });
+        app.MapPost("/api/watch/roots/{id}/rebuild", async (string id, HttpContext ctx, TaskQueue queue, ScanService scan) =>
+        {
+            ctx.Require("watch");
+            var taskId = await queue.EnqueueAsync("Maintenance", (c, ct) => scan.ScanAsync(true, c, ct), ctx.User.Identity.Name, "watch-rebuild");
+            return Ok(new { taskId }, ctx);
+        });
+
+        app.MapGet("/api/logs", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(await db.QueryAsync(@"SELECT * FROM task_logs WHERE ($p0='' OR level=$p0) AND ($p1='' OR error_code=$p1)
+              ORDER BY id DESC LIMIT $p2", Q(ctx, "level"), Q(ctx, "errorCode"), Qi(ctx, "size", 100)), ctx);
+        });
+        app.MapGet("/api/logs/export", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("export");
+            ctx.Response.Headers["Content-Disposition"] = "attachment; filename=task-logs.json";
+            return Results.Json(await db.QueryAsync("SELECT * FROM task_logs ORDER BY id DESC LIMIT 5000"));
+        });
+
+        app.MapPost("/api/maintenance/reindex", async (HttpContext ctx, MaintenanceService m) =>
+        {
+            ctx.Require("config"); return Ok(await m.ReindexAsync(), ctx);
+        });
+        app.MapPost("/api/maintenance/repair", async (HttpContext ctx, MaintenanceService m) =>
+        {
+            ctx.Require("config"); return Ok(await m.RepairAsync(), ctx);
+        });
+        app.MapPost("/api/maintenance/backup", async (HttpContext ctx, MaintenanceService m, AuthService auth) =>
+        {
+            ctx.Require("config");
+            var path = await m.BackupAsync();
+            await auth.AuditAsync(ctx, "备份", path, "成功");
+            return Ok(new { path }, ctx);
+        });
+        app.MapPost("/api/maintenance/restore", async (HttpContext ctx, MaintenanceService m, AuthService auth) =>
+        {
+            ctx.Require("config");
+            var b = await Body(ctx);
+            var result = await m.RestoreAsync(S(b, "path"));
+            await auth.AuditAsync(ctx, "恢复", S(b, "path"), "成功");
+            return Ok(result, ctx);
+        });
+        app.MapGet("/api/maintenance/migrations", (HttpContext ctx, Db db) =>
+            Ok(new { version = db.ScalarAsync("SELECT version FROM config_version WHERE id=1").GetAwaiter().GetResult(), applied = true }, ctx));
+
+        app.MapGet("/api/config", (HttpContext ctx, ConfigService cfg) =>
+        {
+            ctx.Require("config");
+            return Ok(new { version = cfg.Current.Version, items = cfg.List(), pendingRestart = cfg.HasPendingRestart }, ctx);
+        });
+        app.MapPut("/api/config", async (HttpContext ctx, ConfigService cfg) =>
+        {
+            ctx.Require("config");
+            var b = await Body(ctx);
+            var items = new List<ConfigItem>();
+            foreach (var p in b.EnumerateObject())
+            {
+                var parts = p.Name.Split('.', 2);
+                if (parts.Length != 2) continue;
+                items.Add(new ConfigItem(parts[0], parts[1], p.Value.ToString()));
+            }
+            var n = await cfg.UpdateAsync(items, ctx.User.Identity.Name);
+            return Ok(new { updated = n, version = cfg.Current.Version }, ctx);
+        });
+        app.MapPost("/api/config/import", async (HttpContext ctx, ConfigService cfg) =>
+        {
+            ctx.Require("config");
+            var b = await Body(ctx);
+            return Ok(new { imported = await cfg.ImportAsync(S(b, "json"), ctx.User.Identity.Name) }, ctx);
+        });
+        app.MapGet("/api/config/export", (HttpContext ctx, ConfigService cfg) =>
+        {
+            ctx.Require("config");
+            ctx.Response.Headers["Content-Disposition"] = "attachment; filename=medialib-config.json";
+            return Results.Text(cfg.Export(), "application/json");
+        });
+        app.MapPost("/api/config/test-connection", (HttpContext ctx, ConfigService cfg, TmdbClient tmdb, AnidbClient anidb) =>
+        {
+            ctx.Require("config");
+            return Ok(new { tmdbConfigured = tmdb.Configured, anidbConfigured = anidb.Configured }, ctx);
+        });
+
+        // 保存前校验解析规则：语法错误或缺少 title 捕获组会在写库前被拒绝。
+        app.MapPost("/api/config/validate-parse-rules", async (HttpContext ctx) =>
+        {
+            ctx.Require("config");
+            var b = await Body(ctx);
+            var issues = ParseRuleValidator.Validate(S(b, "rules"));
+            return Ok(new { valid = issues.Count == 0, issues }, ctx);
+        });
+
+        // 保存前校验忽略/替换规则：语法错误或非法替换引用会在写库前被拒绝。
+        app.MapPost("/api/config/validate-ignore-rules", async (HttpContext ctx) =>
+        {
+            ctx.Require("config");
+            var b = await Body(ctx);
+            var issues = ParseIgnoreRuleValidator.Validate(S(b, "rules"));
+            return Ok(new { valid = issues.Count == 0, issues }, ctx);
+        });
+
+        // 配置解析规则后可直接预览命中情况，无需重新扫描文件。
+        app.MapPost("/api/parse/test", async (HttpContext ctx, ParserService parser) =>
+        {
+            ctx.Require("config");
+            var b = await Body(ctx);
+            var path = S(b, "path", S(b, "fileName"));
+            if (string.IsNullOrWhiteSpace(path))
+                throw new AppException("E-PARAM", "请提供待解析的文件名或路径", 422);
+            var result = parser.Parse(path);
+            return Ok(new
+            {
+                path,
+                preprocessed = parser.Preprocess(path),
+                ruleCount = parser.RuleCount,
+                ignoreRuleCount = parser.IgnoreRuleCount,
+                result
+            }, ctx);
+        });
+
+        app.MapGet("/api/about", (HttpContext ctx) => Ok(new
+        {
+            product = "MediaLib 媒体文件管理工具",
+            statement = "本产品使用 TMDB API，但未经 TMDB 认可或认证。",
+            logoLink = "https://www.themoviedb.org",
+            rules = new[] { "不播放媒体文件", "不改写媒体文件内容与容器内元数据", "无本地客户端或代理" }
+        }, ctx)).AllowAnonymous();
+    }
+}

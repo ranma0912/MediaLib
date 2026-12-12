@@ -1,0 +1,68 @@
+using System.Text.Json;
+
+namespace MediaLib.Models;
+
+public sealed class AppException : Exception
+{
+    public string ErrorClass { get; }
+    public int Status { get; }
+    public bool Retryable { get; }
+    public AppException(string errorClass, string message, int status = 422, bool retryable = false) : base(message)
+    { ErrorClass = errorClass; Status = status; Retryable = retryable; }
+}
+
+public static class Api
+{
+    public static object Ok(object data, HttpContext ctx) => new
+    {
+        data,
+        traceId = ctx.TraceIdentifier,
+        serverTimeUtc = DateTime.UtcNow.ToString("o")
+    };
+
+    public static IResult Error(string errorClass, string message, int status, bool retryable, HttpContext ctx) =>
+        Results.Json(new { errorClass, message, traceId = ctx.TraceIdentifier, retryable }, statusCode: status);
+
+    public static string J(object value) => JsonSerializer.Serialize(value);
+}
+
+public sealed record ParseResult(
+    List<string> Candidates,
+    string Type,
+    int? Season,
+    int? Episode,
+    int? Year,
+    List<string> TechTags,
+    double Confidence,
+    bool NeedConfirm,
+    string MatchedRule = null);
+
+public sealed record CandidateRecord(
+    string Source,
+    string ExternalId,
+    string Title,
+    string OriginalTitle,
+    string Overview,
+    int? Year,
+    int? EpisodeCount,
+    int? SeasonCount,
+    List<EpisodeRecord> Episodes,
+    List<PersonRecord> Cast,
+    double Confidence,
+    string Payload,
+    string ReleaseDate = null);
+
+public sealed record EpisodeRecord(int? Season, int? Episode, string Title, string Overview, string ExternalId);
+public sealed record PersonRecord(string Name, string Character, string ExternalId);
+
+public sealed record TaskEnvelope(string Id, string Type, Func<ITaskContext, CancellationToken, Task> Work, string Operator, string Payload);
+
+public interface ITaskContext
+{
+    string TaskId { get; }
+    void Report(int percent, string stage, int processed = 0, int total = 0);
+}
+
+public sealed record ProgressMessage(string TaskId, string Type, int Percent, string Stage, int Processed, int Total, string State);
+
+public sealed record WatchRawEvent(string Root, string Path, string OldPath, string Type, DateTime At);

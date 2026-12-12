@@ -1,0 +1,13 @@
+C:\Users\ranma\AppData\Local\Temp\mlpub\MediaLib.exe
+C:\Users\ranma\AppData\Local\Temp\mlpub\appsettings.json
+C:\Users\ranma\AppData\Local\Temp\mlpub\MediaLib.dll
+C:\Users\ranma\AppData\Local\Temp\mlpub\MediaLib.deps.json
+C:\Users\ranma\AppData\Local\Temp\mlpub\MediaLib.runtimeconfig.json
+C:\Users\ranma\AppData\Local\Temp\mlpub\MediaLib.pdb
+C:\Users\ranma\AppData\Local\Temp\mlpub\Microsoft.Data.Sqlite.dll
+C:\Users\ranma\AppData\Local\Temp\mlpub\Microsoft.Extensions.Hosting.WindowsServices.dll
+C:\Users\ranma\AppData\Local\Temp\mlpub\SQLitePCLRaw.batteries_v2.dll
+C:\Users\ranma\AppData\Local\Temp\mlpub\SQLitePCLRaw.core.dll
+C:\Users\ranma\AppData\Local\Temp\mlpub\SQLitePCLRaw.provider.e_sqlite3.dll
+C:\Users\ranma\AppData\Local\Temp\mlpub\System.ServiceProcess.ServiceController.dll
+C:\Users\ranma\AppData\Local\Temp\mlpub\e_sqlite3.dll

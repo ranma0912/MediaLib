@@ -1,0 +1,39 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.3（登录与配置热重载修复版）
+发布日期    : 2026-12-12
+交付包      : MediaLib-发布包.zip / MediaLib-源码包.zip
+对应说明    : docs/release-notes/V1.0.3.txt
+
+一、新增
+- 发布包与源码包增加 VERSION.txt，标记版本号、构建日期、目标框架与升级提醒，
+  用于确认部署时 DLL 是否真正被替换。
+- 《MediaLib_安装部署手册》第六章补充“升级前彻底停止进程、解压后核对 VERSION.txt”排障说明。
+
+二、修复
+- 首次 admin 登录无提示、始终停留在登录页：
+  根因是 /api/auth/login 返回体缺少 authenticated 字段，前端 store.login() 把 undefined
+  当作登录状态，路由守卫随即弹回登录页。修复为后端返回 authenticated=true 与 user 对象，
+  前端显式规范化登录状态，并让 Login.vue 先跳转、再非阻塞启动 SignalR。
+- TMDB 配置热重载崩溃（InvalidOperationException：HttpClient 已发出请求后不能修改 Timeout /
+  DefaultRequestHeaders）：
+  根因是 TmdbClient 订阅配置变更事件后重设 HttpClient 属性。修复为移除 ApplyConfig 与事件订阅，
+  每次请求读取最新配置快照，超时用逐请求 CancellationTokenSource + CancelAfter 控制，
+  Authorization 头挂在 HttpRequestMessage 上。
+- 升级后旧异常复现：核实为 Windows 服务运行时锁定 MediaLib.dll，解压跳过导致旧 DLL 仍在运行；
+  通过 VERSION.txt 与手册说明要求先彻底停进程再覆盖。
+
+三、变更
+- 配置热重载不再重建 HttpClient 全局属性，改为请求级读取，避免并发配置变更时的状态竞争。
+- WatchService.Reconfigure 确认无同类 HttpClient 属性修改问题，保持不变。
+
+四、升级注意事项
+- 必须先彻底停止旧服务（任务管理器确认无 MediaLib.exe）再解压覆盖，
+  否则 MediaLib.dll 可能未被替换。
+- 解压后核对应用目录 VERSION.txt 与包内一致。
+- app_data 目录（数据库与 DataProtection 密钥）必须保留，不要删除。
+
+五、验证记录
+- 发布包 5099 实例验证：配置假 TMDB 凭据后连续 3 次修改 timeoutMs，均 updated=1 且版本号递增；
+  健康检查 Healthy、errorsLast24h=0、错误日志 0 条；test-connection 显示 tmdbConfigured=true。
+- 登录接口与前端状态字段核对通过；两个 zip 重打后 CRC、无敏感数据校验通过。

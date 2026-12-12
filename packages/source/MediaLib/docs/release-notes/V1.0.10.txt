@@ -1,0 +1,115 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.10（运维重启·跳过入库·检索增强·布局居中版）
+发布日期    : 2026-12-12
+交付包      : MediaLib-发布包-V1.0.10.zip / MediaLib-源码包-V1.0.10.zip
+对应说明    : docs/release-notes/V1.0.10.txt
+
+一、新增
+- 前端控制服务重启：新增 `POST /api/system/restart` 与 `GET /api/system/restart-info`，
+  支持 body `{ force: boolean }`。新增 `RestartSupervisor` 调度器，按部署模式走两条重启路径：
+  普通进程模式启动分离式 helper 等待本进程退出后用原命令行与原工作目录重新拉起；
+  Windows 服务模式由 helper 执行 `sc stop` → 等待停止 → `sc start`。
+  helper 为独立 cmd 进程，同一时刻只允许一次重启。保护措施：仅 R4（config 权限）、
+  活跃任务拦截（返回 409）、防重复提交、写入审计“重启服务”、响应先返回再由进程退出。
+  配置项新增 `MediaLib:WindowsServiceName`（默认 MediaLib，服务模式下按此名停启）。
+  系统设置页新增“服务运维”卡片，显示运行模式，提供“重启服务”按钮与二次确认弹窗，
+  可勾选“强制重启（即使有任务正在执行）”；调度成功后每 2 秒探测 `/health/live`，
+  服务恢复后自动刷新页面，最多等待 120 秒。
+- 匹配待办支持跳过入库：新增文件状态 `match_state='Skipped'` 与 `POST /api/matches/skip`
+  （body `{ fileIds: number[] }`，需 match 权限）。`MatchService.SkipFilesAsync` 在单事务内批量把
+  选中文件标记为 Skipped、清空其候选匹配记录并写入审计“跳过入库”。待办查询本就是
+  Pending/Conflict，Skipped 文件跳过即从待办消失；WatchService 后台流水线同步排除 Skipped，
+  避免被跳过文件又被自动重新入库。匹配待办表新增多选框列：表头全选/取消（支持半选态）、
+  每行复选框、工具栏“跳过所选 (N)”与每行“跳过”按钮，均带二次确认。
+- 全量扫描改为先清库再重扫：`ScanService.ScanAsync` 增加可选参数 `clear`（默认 false，
+  不影响 watch/对账等调用）。`clear=true` 时扫描前在独立事务内按外键顺序清除
+  `reorganize_plans → match_records → media_files`，保留作品档案、操作批次与历史日志，
+  重扫后追加新的扫描记录。`/api/scans` 读取 `clear` 标志；文件清单“全量扫描”按钮弹确认框
+  （说明将清空旧索引、保留档案与历史），确认后带 `clear:true` 提交；增量扫描不变。
+- 媒体检索结果列表新增“发行日期”列，位于“命中片名”之后。
+
+二、修复
+- 文件清单入库后显示目标文件信息：根因是 `ReorganizeService.ExecuteAsync` 整理执行时把
+  `media_files.path/path_norm` 覆盖成入库后的目标路径（撤销时再改回），而文件清单直接读
+  `path`，片名/剧集数也从该路径解析。本版整理执行与撤销只更新 `organize_state` 与
+  `updated_at`，不再改写路径字段，源路径始终保留；新增 `RestoreSourcePathsAsync()`，
+  遍历历史批次快照，把仍停留在目标路径且标记 Organized 的记录幂等恢复为源路径并重建 FTS，
+  启动时自动执行一次。前端文件清单去除“卷”列，表头“路径”改为“源文件路径”，
+  Organized 状态用成功色标记，工具栏说明清单仅反映源目录扫描结果。
+- 检索结果主演/角色列大量重复：根因是 `roles` 表无唯一约束，每次确认入库都会重复插入同一
+  （作品/演员/角色）记录；展示层又用两个独立 `group_concat` 原样拼接。本版在 Db 建表脚本
+  末尾增加幂等清理（每组只留最早一条）+ 唯一索引 `ux_roles_work_person_role(work_id, person_id, role_name)`，
+  启动时自动清理历史重复并阻止继续累积；`CatalogService` 写入改为 NOT EXISTS 条件插入
+  （重复角色忽略、同演员不同角色保留）；`SearchService` 的 `SearchAsync`/`SearchWorksAsync`
+  主演与角色子查询改为 GROUP BY 去重、按首次出现顺序拼接并过滤空值，两列一一对应；
+  `/api/works/{id}/cast` 同步去重。
+- 发行日期此前只入年份：TMDB 原始响应含完整日期但入库时只取了年份。本版 `works` 表新增
+  `release_date` 列（旧库启动自动补列），`CandidateRecord` 增加 `ReleaseDate`，
+  TMDB 从 `release_date`/`first_air_date`、AniDB 从 `startdate` 提取完整日期并写入作品档案；
+  启动时从候选记录保存的原始响应回填历史作品的发行日期（日志提示“已回填 N 部作品的发行日期”），
+  无日期来源的作品显示“—”。`/api/search/works`、`/api/search`（含导出）均返回 `releaseDate`。
+- 登录失败日志出现误导性 “unhandled exception”：业务异常（AppException）原本进入框架
+  `UseExceptionHandler` 触发 `fail: An unhandled exception has occurred` 记录。本版在
+  `UseExceptionHandler` 之后增加中间件直接捕获 AppException 并写出结构化响应，业务异常不再产生
+  该误导日志；真正的未知异常仍走原 500 处理并记录详细日志。（前端实际收到的 401 与错误提示不变。）
+- 错误信息泄漏源代码路径：日志堆栈中的 `in <绝对路径>/Api.cs:line 51` 会暴露部署机源码路径。
+  本版新增 `LogSanitizer.Sanitize()`，把堆栈路径统一改为仅保留文件名与行号（如 `in Api.cs:line 51`），
+  文件日志的 message、异常 message、StackTrace 全部脱敏；新增 `SafeConsoleFormatter` 让控制台
+  输出的异常堆栈同样脱敏。
+- 发布暂存目录 `appsettings.json` 缺少 `WindowsServiceName`：本版重新 publish 后端并同步配置，
+  发布包内 appsettings.json 已包含该项；历史暂存目录中的旧 DLL 本次一并替换为最新构建。
+
+三、变更
+- 前端页面布局改为整体居中：新增 `--page-width`、`--page-gutter`、`--sidebar-width` 变量，
+  `.shell` 按页面宽度居中，页面宽度按浏览器视口动态变化，两侧留白用
+  `clamp(0px, (100vw - 1024px) / 2, 100px)` 自适应压缩，页面最小 1024、最大 3700；
+  移除原 `.content` 的 `max-width: 1440px` 限制；底部任务条按同一页面宽度与侧栏偏移定位。
+  视口 ≥1024 时无横向滚动条；视口 <1024 时受最小宽度约束仍会出现滚动条。
+- 作品档案（works）与操作批次历史在“全量清库重扫”中按“保留”处理，不做清除。
+- 发行日期与主演/角色去重的数据修正均为启动时幂等执行，无需手工迁移数据库；
+  历史作品能否显示具体日期取决于当初候选响应里是否保存了日期。
+
+四、升级注意事项
+- 升级前先彻底停止旧服务（确认任务管理器中无 MediaLib.exe、相关端口已释放），再解压覆盖；
+  否则 Windows 文件锁定会导致 MediaLib.dll 未被替换，服务仍运行旧代码。app_data 目录
+  （数据库/密钥/日志）请保留，不要删除。
+- 本版对数据库做两处结构变更：`works` 表新增 `release_date` 列、`roles` 表新增唯一索引并清理
+  历史重复；均在启动时自动幂等执行。首次启动可能耗时略增（清理重复与重建 FTS），属正常。
+- 使用“前端重启服务”前：普通进程模式由程序自身拉起，无需额外配置；Windows 服务模式下运行
+  账户需有 `sc stop/start` 权限（LocalSystem 通常具备），且服务安装名必须与
+  `appsettings.json` 的 `MediaLib:WindowsServiceName`（默认 MediaLib）一致，否则需改成实际服务名。
+  重启会中断所有在线用户并打断进行中的任务，请谨慎使用；有活跃任务时默认拒绝，
+  只有勾选“强制重启”才会继续。
+- “跳过入库”会把文件永久标记为 Skipped 并清除其候选，待办列表中不再出现；如需恢复请重新扫描
+  （全量扫描可清库重建）。审计日志会记录每次跳过操作。
+- “全量扫描”会清空当前文件索引（media_files/match_records/reorganize_plans），
+  但保留作品档案与操作历史；确认前请知悉旧的文件级状态将被重建。
+- 默认监听仍为 http://0.0.0.0:5080，从其他机器访问需在目标机防火墙/安全组放行 TCP 5080 入站。
+- TMDB/AniDB 凭据加密保存，前端掩码显示，导出/导入配置不含凭据，保存后热生效无需重启；
+  发行日期依赖这些数据来源，无凭据的作品显示“—”。
+- 运行日志写入 app_data/logs/，按自然日分割且堆栈路径已脱敏；请关注磁盘占用并按需清理过期 .log。
+
+五、验证记录
+- 后端全新 publish（Release / portable 框架依赖，含完整 runtimes/）成功，编译 0 警告 0 错误；
+  前端构建成功（仅 SignalR 依赖的 2 条 Rollup 注释警告）。
+- 重启功能：临时实例实测未登录返回 401；登录后正确返回 mode=process；存在活跃任务时返回 409；
+  清理后强制重启返回 200，新进程于 22:33:22 被 helper 重新拉起，健康检查恢复 200，
+  审计正确落库。测试服务已停止、端口释放、测试数据清理。
+- 跳过入库：隔离库实测单个/批量跳过返回 skipped=1，文件从待办消失、DB 状态变 Skipped、
+  审计写入；未登录访问返回 401。
+- 全量清库重扫：隔离库扫描前 media_files=3/match_records=3/reorganize_plans=4/works=2，
+  重扫后 media_files=2（源目录两文件）/match_records=0/reorganize_plans=0/works=2/task_logs+1，
+  新扫描日志正确。
+- 文件清单源信息：隔离库模拟“已被整理改写”状态，启动后日志输出恢复 1 条历史源路径，
+  path 恢复为源文件名但 organize_state 仍为 Organized；/api/files 返回源路径与源解析片名。
+- 主演/角色去重：隔离库启动时 roles 7→3，唯一索引建立；/api/search/works 返回两列各一次；
+  同演员新增不同角色后保留为两条，未误删；/api/works/1/cast 仅返回一条。
+- 发行日期：隔离旧库启动自动补列并从候选回填 work1=2013-04-06，接口正确返回 releaseDate；
+  另造候选走确认入库流程写入 2020-05-17，新旧两条链路均验证通过。
+- 日志安全：错误密码登录触发业务异常，控制台与落盘日志均不再出现
+  “unhandled exception” 与绝对路径，堆栈仅为 `in Api.cs:line 51`。
+- 布局：前端构建产物含新的宽度/留白 CSS 规则，按视口计算留白与页面宽度符合预期
+  （1024~3700 区间无横向滚动条）。
+- 打包：源码包与发布包内路径结构与历史版本一致（顶层首项 MediaLib.deps.json / README.md，
+  不带 MediaLib/ 前缀）；两个 zip 内 VERSION.txt 与说明版本号一致；release note 随两个包分发。

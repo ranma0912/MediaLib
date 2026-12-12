@@ -1,0 +1,36 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.0（初始实现版）
+发布日期    : 2026-12-12
+交付包      : MediaLib-发布包.zip / MediaLib-源码包.zip
+对应说明    : docs/release-notes/V1.0.0.txt
+
+一、新增
+- 依据《软件需求规格说明书 V2.0（BS 收缩版）》与《项目详细设计说明书 V1.0》完成可运行工程。
+- 后端：.NET 10 ASP.NET Core Minimal API、Cookie 认证、R1~R4 角色矩阵、SignalR 进度推送。
+- 数据：SQLite + WAL + FTS5（应用层 bigram 中文分词），配置与审计落库。
+- 业务：扫描与增量扫描、文件名解析、TMDB/AniDB 双来源匹配、候选合并与人工确认、
+  作品/剧集/人员入库、命名模板预演、HardLink/Copy/Move 执行与撤销、全文检索、
+  任务队列、FileSystemWatcher 监控、备份恢复、FTS 修复、健康检查。
+- 前端：Vue 3 + TypeScript + Vite，13 个管理页面，由后端单端口静态托管（默认 5080）。
+
+二、修复
+- 无（初始版本）。
+
+三、变更
+- 无（初始版本）。
+
+四、升级注意事项
+- 首次启动自动初始化数据库与默认管理员 admin / MediaLib@2026，部署到正式环境后应立即改密。
+- 发布包为框架依赖（win-x64），目标电脑需安装 .NET 10 ASP.NET Core Runtime。
+- 监听端口由 src/MediaLib/appsettings.json 的 Kestrel:Endpoints:Http:Url 决定，
+  只设置 ASPNETCORE_URLS 不生效。
+- test-data 与数据库内 mock-* 候选仅为冒烟样本；正式使用前删除 test-data，
+  停服务后清空 app_data/medialib.db 重新初始化。
+
+五、验证记录
+- 前后端构建通过（0 警告 0 错误）。
+- 冒烟链路通过：登录 → 扫描 3 个文件 → 匹配确认 → 预演/执行 → 中文检索 → 批次撤销 →
+  SignalR 协商 → 备份/FTS 修复。
+- 部署冒烟通过：用用户目录 .NET 10 运行时在 5099 端口全新部署，健康检查、登录页、
+  admin 登录、仪表盘均正常。
