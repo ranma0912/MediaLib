@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using MediaLib.Config;
 using MediaLib.Data;
 using MediaLib.Infrastructure;
@@ -55,12 +56,39 @@ public sealed class MaintenanceService : BackgroundService
 
     public async Task<object> RepairAsync() => await _catalog.RepairAsync();
 
+    private static readonly Regex BackupFileName = new(@"^medialib-\d{8}-\d{6}\.db$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly byte[] SqliteHeader = "SQLite format 3\0"u8.ToArray();
+
     public async Task<object> RestoreAsync(string backupPath)
     {
-        if (string.IsNullOrWhiteSpace(backupPath) || !File.Exists(backupPath)) throw new AppException("E-FILE", "备份文件不存在", 404);
+        // SEC-001：所有校验必须在任何写操作（.before-restore 备份、File.Copy）之前完成。
+        if (string.IsNullOrWhiteSpace(backupPath)) throw new AppException("E-FILE", "备份文件路径不能为空", 400);
+        var path = PathUtil.Normalize(backupPath);
+        if (!PathUtil.IsStrictChild(AppPaths.BackupsDir, path))
+            throw new AppException("E-FILE", "备份文件必须位于 app_data/backups 目录内", 403);
+        if (PathUtil.HasReparsePoint(path))
+            throw new AppException("E-FILE", "备份文件不可为重解析点或符号链接", 400);
+        if (!BackupFileName.IsMatch(Path.GetFileName(path)))
+            throw new AppException("E-FILE", "备份文件名格式不合法", 400);
+        if (!File.Exists(path)) throw new AppException("E-FILE", "备份文件不存在", 404);
+
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var head = new byte[SqliteHeader.Length];
+            var read = await fs.ReadAsync(head.AsMemory(0, SqliteHeader.Length));
+            if (read != SqliteHeader.Length || !head.AsSpan().SequenceEqual(SqliteHeader))
+                throw new AppException("E-FILE", "备份文件不是有效的 SQLite 数据库", 400);
+        }
+        catch (AppException) { throw; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new AppException("E-FILE", "备份文件不可读取", 400);
+        }
+
         var dbPath = AppPaths.DbPath;
         await _db.BackupAsync(dbPath + ".before-restore");
-        File.Copy(backupPath, dbPath, true);
+        File.Copy(path, dbPath, true);
         return new { restored = true, note = "请重启服务以重新加载数据库与配置" };
     }
 

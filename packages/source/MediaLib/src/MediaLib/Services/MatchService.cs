@@ -154,14 +154,21 @@ public sealed class MatchService
             if (edits.TryGetValue("title", out var t)) rec = rec with { Title = t };
             if (edits.TryGetValue("overview", out var o)) rec = rec with { Overview = o };
         }
+        var fileId = Convert.ToInt64(row["media_file_id"]);
+        // 节点守卫：仅 Pending 节点可确认匹配为 Confirmed。跨节点确认（如已预演/已整理文件）拒绝。
+        var advanced = await _db.ExecuteAsync(
+            "UPDATE media_files SET flow_stage='Confirmed',updated_at=$p0 WHERE id=$p1 AND flow_stage='Pending'",
+            Db.NowText(), fileId);
+        if (advanced == 0)
+            throw new AppException("E-STAGE", "该文件当前节点不允许确认匹配（仅待办节点可确认）", 409);
         var catalog = new CatalogService(_db);
-        var workId = await catalog.UpsertAsync(rec, Convert.ToInt64(row["media_file_id"]), edits != null && edits.Count > 0);
+        var workId = await catalog.UpsertAsync(rec, fileId, edits != null && edits.Count > 0);
         await _db.ExecuteAsync(@"UPDATE match_records SET work_id=$p0,state='Selected',user_confirmed=1,user_edited=$p1,
             payload=COALESCE($p2,payload) WHERE id=$p3", workId, edits?.Count > 0 ? 1 : 0,
             edits?.Count > 0 ? JsonSerializer.Serialize(rec) : null, recordId);
-        await _db.ExecuteAsync("UPDATE match_records SET state='Ignored' WHERE media_file_id=$p0 AND id<>$p1 AND state='Candidate'", row["media_file_id"], recordId);
+        await _db.ExecuteAsync("UPDATE match_records SET state='Ignored' WHERE media_file_id=$p0 AND id<>$p1 AND state='Candidate'", fileId, recordId);
         await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'匹配确认',$p1,'成功',$p2)", user, recordId, Db.NowText());
-        return new { workId, mediaFileId = row["media_file_id"], confirmed = true };
+        return new { workId, mediaFileId = fileId, confirmed = true };
     }
 
     public async Task<int> IgnoreAsync(long recordId)
@@ -181,7 +188,7 @@ public sealed class MatchService
             foreach (var id in distinct)
             {
                 var n = await _db.ExecuteCoreAsync(conn, tx,
-                    "UPDATE media_files SET match_state='Skipped',updated_at=$p0 WHERE id=$p1 AND match_state IN ('Pending','Conflict')", now, id);
+                    "UPDATE media_files SET match_state='Skipped',flow_stage='Skipped',updated_at=$p0 WHERE id=$p1 AND flow_stage='Pending' AND match_state IN ('Pending','Conflict')", now, id);
                 if (n <= 0) continue;
                 // 清除该文件的候选记录，避免后续检索残留；作品档案不改动
                 await _db.ExecuteCoreAsync(conn, tx,
@@ -198,9 +205,9 @@ public sealed class MatchService
     }
 
     /// <summary>
-    /// 匹配回退：把选中的已确认（Confirmed）文件退回待办（Pending）。
+    /// 匹配回退（逐级）：把选中的 Confirmed 节点文件退回 Pending 节点。
     /// 清除 Selected 匹配记录与作品关联并刷新 FTS；作品档案本身保留为历史，不删除。
-    /// 仅处理 Confirmed 且未整理（organize_state&lt;&gt;'Organized'）的文件——已整理文件须先走整理回退。
+    /// 仅处理 flow_stage='Confirmed' 的文件；Planned/Organized 节点须先逐级回退到 Confirmed。
     /// </summary>
     public async Task<object> RollbackToPendingAsync(List<long> fileIds, string user)
     {
@@ -215,20 +222,27 @@ public sealed class MatchService
         {
             foreach (var id in distinct)
             {
-                var row = await _db.FirstCoreAsync(conn, tx, "SELECT match_state,organize_state FROM media_files WHERE id=$p0", id);
+                var row = await _db.FirstCoreAsync(conn, tx, "SELECT flow_stage,match_state FROM media_files WHERE id=$p0", id);
                 if (row == null) { skipped.Add(new { fileId = id, reason = "文件不存在" }); continue; }
+                var stage = row["flow_stage"] as string ?? FlowService.Pending;
                 var matchState = row["match_state"] as string ?? "";
-                var organizeState = row["organize_state"] as string ?? "";
-                if (matchState != "Confirmed") { skipped.Add(new { fileId = id, reason = $"当前状态 {matchState}，仅已确认文件可回退" }); continue; }
-                if (organizeState == "Organized") { skipped.Add(new { fileId = id, reason = "文件已整理，请先在「重整理预演」执行回退" }); continue; }
+                if (stage != FlowService.Confirmed)
+                {
+                    var hint = stage == FlowService.Planned ? "请先从预演节点回退到已确认" :
+                               stage == FlowService.Organized ? "请先从已整理节点逐级回退" : $"当前节点 {stage}";
+                    skipped.Add(new { fileId = id, reason = $"{hint}，仅已确认节点可回退至待办" });
+                    continue;
+                }
 
                 // 断开作品关联并重置匹配记录：Selected → Candidate，清 user 标记；其余记录回到 Candidate 供重新检索。
                 await _db.ExecuteCoreAsync(conn, tx,
                     "UPDATE match_records SET work_id=NULL,state='Candidate',user_confirmed=0,user_edited=0 WHERE media_file_id=$p0 AND state='Selected'", id);
                 await _db.ExecuteCoreAsync(conn, tx,
                     "UPDATE match_records SET work_id=NULL,state='Candidate' WHERE media_file_id=$p0 AND state IN ('Ignored','Conflict')", id);
-                await _db.ExecuteCoreAsync(conn, tx,
-                    "UPDATE media_files SET match_state='Pending',updated_at=$p0 WHERE id=$p1", now, id);
+                // 节点守卫回退：Confirmed → Pending，同时复位匹配状态标记
+                var n = await _db.ExecuteCoreAsync(conn, tx,
+                    "UPDATE media_files SET match_state='Pending',flow_stage='Pending',updated_at=$p0 WHERE id=$p1 AND flow_stage='Confirmed'", now, id);
+                if (n <= 0) { skipped.Add(new { fileId = id, reason = "节点已被并发改动，跳过" }); continue; }
                 rolledBack.Add(id);
             }
             await tx.CommitAsync();

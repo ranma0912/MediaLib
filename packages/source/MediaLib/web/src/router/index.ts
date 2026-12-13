@@ -3,6 +3,7 @@ import { useAppStore } from '../stores/app'
 
 const routes = [
   { path: '/login', name: 'login', component: () => import('../views/Login.vue'), meta: { public: true } },
+  { path: '/change-password', name: 'force-change-password', component: () => import('../views/ForceChangePassword.vue') },
   { path: '/', name: 'dashboard', component: () => import('../views/Dashboard.vue'), meta: { title: 'P-01 概览仪表盘', permission: 'view' } },
   { path: '/search', name: 'search', component: () => import('../views/Search.vue'), meta: { title: 'P-02 媒体文件检索', permission: 'view' } },
   { path: '/files', name: 'files', component: () => import('../views/Files.vue'), meta: { title: 'P-03/P-05 文件详情与清单', permission: 'view' } },
@@ -24,8 +25,15 @@ export const router = createRouter({ history: createWebHistory(), routes })
 router.beforeEach(async (to) => {
   const store = useAppStore()
   if (!store.ready) await store.init()
+  // 首次启动强制改密：未改密前所有页面都被引导到专用改密页，后端亦同步拦截 API
+  if (store.user.authenticated && store.user.mustChangePassword) {
+    if (to.path === '/change-password') return true
+    return { path: '/change-password' }
+  }
   if (to.meta.public) return true
   if (!store.user.authenticated) return { path: '/login', query: { redirect: to.fullPath } }
+  if (store.user.mustChangePassword) return { path: '/change-password' }
+  if (to.path === '/change-password') return { path: '/' }
   if (to.meta.permission && !store.can(to.meta.permission as string)) return { path: '/', query: { denied: '1' } }
   return true
 })

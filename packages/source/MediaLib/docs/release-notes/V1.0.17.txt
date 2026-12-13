@@ -1,0 +1,41 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.17（配置合规校验·扫描根保护版）
+发布日期    : 2026-12-13
+交付包      : MediaLib-发布包-V1.0.17.zip / MediaLib-源码包-V1.0.17.zip
+对应说明    : docs/release-notes/V1.0.17.txt
+基线版本    : V1.0.16（本版合并 V1.0.16 打包后累积的全部未发布改动）
+
+一、新增
+- 后端统一配置校验器 ConfigValidator（src/MediaLib/Config/ConfigValidator.cs）：按配置 ValueType 与关键 key 逐项校验，覆盖 Json / Int / Bool / 枚举 / 字符串 / 多行文本；拒绝中文全角或弯引号（“ ” ‘ ’ ＂ ＇）、非法 JSON、非数组/非对象结构、空数组元素、非整数、越界或负数、非法枚举值；scan.roots 额外拒绝包含 .. 的路径段。
+- 新增配置校验接口 POST /api/config/validate（需 config 权限）：接收与 PUT /api/config 相同的 { "组.键": "值" } 载体，返回 { valid, issues }，供前端或运维在保存前批量预检。
+- 设置页保存前本地预校验：逐项显示不合规原因，输入框（含 textarea 与下拉输入框）标红并在下方给出红字提示；修改输入时即时清除该项提示；校验不通过时阻止提交并提示不合规项数量。前端规则与后端 ConfigValidator 保持同构。
+
+二、修复
+- 生产扫描失效与索引被清空：历史 scan.roots 被手工写成中文弯引号 [“D:\mtest\source”]，System.Text.Json 解析失败，ConfigService.List 捕获异常后返回空列表；全量扫描原流程先清空 media_files 再按空 roots 扫描，导致既有文件索引被清空且新增 0 条。
+  本版两处防护同时落地：
+  · 写库前拦截：全角/弯引号与非法 JSON 不再能写入配置库，PUT /api/config 直接返回 422 E-CONFIG；
+  · 扫描前拦截：全量扫描（clear=true）在清空索引前先校验至少一个扫描根存在且可访问；有效根为 0 时返回 422 E-SCAN-ROOT，明确提示“配置格式无效”或“目录不存在/无权限”，并保持既有索引不变。
+  说明：升级不会自动修复已有脏配置，也不会恢复已被清空的历史索引；请把 scan.roots 改成英文半角引号 JSON 数组（如 ["D:\mtest\source"]）并保存后重新扫描。
+
+三、变更
+- PUT /api/config 改为整批校验：任一项不合规即整批拒绝（422 E-CONFIG），错误信息列出具体 key 与原因；不再发生“脏配置写库后由消费端吞异常变默认值”的情况。
+- ConfigService.List 的 catch 仅保留为历史脏数据的防御，不再作为异常输入的静默兜底；危险操作由消费端（ScanService）显式拒绝。
+- 设置页保存成功后清空本地校验提示状态；原有 parse.rules / parse.ignoreRules 保存校验与预览行为不变。
+- 无数据库结构变更、无配置项增减、无部署脚本改动；6 个部署脚本继续取自 deploy/ 母版（含托盘适配）。运行依赖不变：.NET 10 ASP.NET Core Runtime（主服务）+ .NET 10 Windows Desktop Runtime（托盘），默认监听 http://0.0.0.0:5080。
+
+四、升级注意事项
+- 升级前必须先彻底停止旧服务 / 进程（确认任务管理器无 MediaLib.exe，或 Windows 服务已停止），再解压覆盖；否则 Windows 文件锁定会导致 MediaLib.dll 未替换、仍运行旧代码。app_data 目录（数据库 / 密钥 / 日志 / 凭据文件 / 初始口令文件）请保留，不要删除。
+- 若现有配置中已经存在中文引号、非法 JSON、越界数值或非法枚举（历史脏数据不会被自动改写），打开设置页会看到对应项标红及原因；请先修正为合法值再保存。未修正前，全量扫描会以 E-SCAN-ROOT 拒绝清空索引，需先修复 scan.roots 再重扫。
+- 已因旧版本清空索引的库，升级后不会自动重建索引；修正配置后请执行一次全量扫描恢复数据。
+- 多字检索沿用 V1.0.16 的 AND 语义，结果更精准但召回变窄；单字/单词查询与旧版一致。如某类查询过窄，请反馈具体检索词再评估。
+- 存量账号若仍是历史默认口令，升级后首登仍需到 /change-password 改密；新库随机口令文件与登录限速/验证码行为不变。TMDB 代理 tmdb.proxyUrl 默认 http://127.0.0.1:19090，地址变更需重启服务；各列表每页固定 30 行不可配置。
+
+五、验证记录
+- 构建：后端 dotnet build -c Release 0 警告 0 错误；托盘 dotnet build -c Release 0 警告 0 错误；前端 npm run build 通过（97 modules transformed，22 个 dist 文件）。
+- ConfigValidator 样例验证：14 组合法/非法输入全部通过预期——合法 JSON 数组、对象、整数、边界值、Bool、枚举通过；中文弯引号、裸路径、含 .. 路径、非整数、越界值、负数、非法枚举、非法 JSON 均被定位到具体 key 并拒绝。
+- 全量扫描保护验证：临时 SQLite 库写入哨兵记录后，以全角引号 scan.roots 调用 clear=true 扫描，返回 E-SCAN-ROOT 422 且哨兵记录仍存在；合法扫描根时扫描正常进行，确认“校验失败不清库”。
+- 前端产物验证：Settings chunk 含 configIssues / config-error / “全角引号” / “不是合法的 JSON”等校验标记；样式含 .config-row.invalid 标红边框与 .config-error 红字提示。
+- 静态资源同步：dist 已同步到源码 wwwroot 与 bin 的 Release / Debug 三处 wwwroot，index.html 三处 MD5 一致；发布包 wwwroot 从干净 dist 重建为 66 文件（22 原始 + 22 .br + 22 .gz），无历史 hash chunk 残留。
+- 隔离冒烟（独立临时目录与端口 5097，未触碰在用生产服务）：/health/live 返回 200；首页返回最新 index-BlQLxRXZ.js 引用；Settings chunk 与 bw.ico 均返回 200（image/x-icon）；POST /api/config/validate 与 PUT /api/config 匿名请求均返回 401；DLL 含 ConfigValidator/ValidateAll（ASCII）与 E-SCAN-ROOT、config/validate、中文全角引号（UTF-16）标记；冒烟进程已停止并清理。
+- 发布包验证：两个 zip 文件名、包内 VERSION.txt、本说明版本号一致；发布包采用 dotnet publish -c Release --self-contained false（portable），主程序与托盘程序均发布，发布包根目录带 MediaLibTray.exe；6 个脚本与 deploy/ 母版 MD5 一致；源码包带 deploy/ 子目录且排除 wwwroot/bin/obj/app_data/node_modules/dist。

@@ -58,7 +58,7 @@ onMounted(load)
       <table><thead><tr><th>用户</th><th>显示名</th><th>角色</th></tr></thead><tbody>
         <tr v-for="u in usersPaging.paged.value" :key="u.id"><td>{{ u.user_name }}</td><td>{{ u.display_name }}</td><td><select v-model="roleDrafts[u.id]"><option value="R1">R1</option><option value="R2">R2</option><option value="R3">R3</option><option value="R4">R4</option></select></td></tr>
       </tbody></table>
-      <Pager :total="usersPaging.total.value" v-model:page="usersPaging.page.value" v-model:page-size="usersPaging.pageSize.value" />
+      <Pager :total="usersPaging.total.value" v-model:page="usersPaging.page.value" :page-size="30" />
       <div class="toolbar" style="margin-top:10px"><button class="btn primary" @click="saveRoles">保存角色变更</button><span class="small muted">修改上表角色后点击保存生效。</span></div>
     </div>
     <div class="card">
@@ -77,7 +77,7 @@ onMounted(load)
       <table v-else><thead><tr><th>时间</th><th>用户</th><th>动作</th><th>对象</th><th>结果</th></tr></thead><tbody>
         <tr v-for="l in logsPaging.paged.value" :key="l.id"><td class="small">{{ l.at }}</td><td>{{ l.user }}</td><td>{{ l.action }}</td><td class="path small">{{ l.target }}</td><td><span class="tag" :class="l.result === '成功' ? 'ok' : 'warn'">{{ l.result }}</span></td></tr>
       </tbody></table>
-      <Pager :total="logsPaging.total.value" v-model:page="logsPaging.page.value" v-model:page-size="logsPaging.pageSize.value" />
+      <Pager :total="logsPaging.total.value" v-model:page="logsPaging.page.value" :page-size="30" />
     </div>
   </div>
 </template>

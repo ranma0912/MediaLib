@@ -1,0 +1,99 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.15（系统托盘·口令加固·安全修复版）
+发布日期    : 2026-12-13
+交付包      : MediaLib-发布包-V1.0.15.zip / MediaLib-源码包-V1.0.15.zip
+对应说明    : docs/release-notes/V1.0.15.txt
+基线版本    : V1.0.14（本版合并 V1.0.14 打包后累积的全部未发布改动）
+
+一、新增
+- 系统托盘程序 MediaLibTray.exe（独立 WinForms 进程，src/MediaLib.Tray）：服务运行于 Session 0，
+  托盘改由登录会话中的独立进程承载，服务停止后仍可管理启动。右键菜单含「启动服务 / 停止服务 /
+  重启服务 / 打开控制台 / 退出托盘」，双击托盘图标等效于「打开控制台」（用系统默认浏览器打开前端）。
+  托盘图标随服务状态切换：运行中 blue.ico、停止 bw.ico；状态读取走 Windows 服务管理器，
+  启停走服务控制接口，打开控制台的地址按 ASPNETCORE_URLS → 同目录 appsettings 的
+  Kestrel:Endpoints:Http:Url → http://127.0.0.1:5080 解析，0.0.0.0 / * / + / [::] 自动转回环地址。
+  InstallService.bat 在注册 HKLM Run 项后立即 start 托盘；UninstallService.bat 在删除 Run 项前
+  先 taskkill 托盘并轮询等待退出（≤10 秒）。
+- 图标统一：blue.ico（运行中）/ bw.ico（停止 / 前端）统一放于 src/MediaLib/Assets/，均含
+  32/48/64/128 四种尺寸，托盘、控制台与 favicon 均取最接近的 32×32。主程序设置 ApplicationIcon
+  为 blue.ico，直接运行时把控制台窗口图标设为 blue.ico（服务模式不调用）；前端 favicon 改为 bw.ico。
+- 默认管理员口令安全加固（SEC-002）：新库首次启动生成 32 字符高熵随机口令，写入
+  app_data/initial-admin-credential.txt（Windows ACL 仅 SYSTEM / Administrators 可读），
+  登录页只提示该文件的相对路径、不显示口令，日志也不写口令。新增匿名端点
+  GET /api/auth/initial-credential 仅返回凭据文件是否存在与相对路径，不返回任何口令内容。
+  首次登录强制改密：新增专用改密页 /change-password 与前端路由守卫，后端对所有 /api/ 请求
+  做硬门禁，待改密状态下除改密 / 状态 / 登出外一律返回 403 E-PASSWORD-REQUIRED。
+  防死锁：新库签发过随机口令且未改密时，若凭据文件丢失，启动会自动轮换口令并重建文件；
+  存量默认口令账号（未签发过随机口令）不触发轮换，只置强制改密标记、不重置口令。
+- 登录图形验证码（SEC-003 的一部分）：新增匿名端点 GET /api/auth/captcha，返回含 4 个汉字的
+  SVG 图片，文字内容、方向、位置、排序均随机并避开形近字；答案经 DataProtection 一次性加密
+  写入 HttpOnly Cookie，校验后即删除，防止重放。登录页增加验证码输入框，点击图片可刷新。
+
+二、修复
+- SEC-001 恢复接口任意路径覆盖（高危）：备份恢复端点原先接受任意路径，可覆盖服务器上任意文件。
+  现改为在任何写操作之前依次校验——路径非空、必须位于备份目录内且为严格子路径、不得含目录重定位点
+  （junction / symlink）、文件名严格匹配 medialib-yyyyMMdd-HHmmss.db、读取前 16 字节比对
+  SQLite 文件头「SQLite format 3\0」；任一不通过即拒绝并把拒绝尝试写入审计日志。
+- SEC-003 登录接口无限速、无账户锁定、无验证码（中高）：新增按用户维度（不区分来源 IP）的
+  登录安全策略——每分钟最多 4 次登录请求（超出返回 429 E-RATE-LIMIT），连续 5 次口令错误
+  即锁定该用户 30 分钟（锁定期内返回 423 E-LOCKED，期满自动解锁清零）；失败尝试（限流 /
+  验证码错误 / 锁定 / 口令错误）全部写入审计日志，仅真实用户的口令错误计入失败次数。
+- SEC-004 匿名可访问 /health/ready 暴露内部运行指标（中）：移除 /health/ready 端点，
+  运行时长、文件数、FTS 行数、待匹配数、活动任务数、待处理事件数、配置版本、近 24 小时错误数
+  不再匿名可见；容器 / 代理健康探测统一使用匿名的 /health/live（仅返回纯文本 OK）。
+- SEC-005 /api/maintenance/migrations 未做授权检查（低）：补 ctx.Require("config")，
+  现仅 R4 管理员可读取数据库 schema 版本号。
+
+三、变更
+- 登录流程：登录请求必须携带验证码字段，前端 store 与登录页同步调整；字段名固定为 userName。
+- 门禁行为：待强制改密状态下，除 /api/auth/change-password、/api/auth/force-change-password、
+  /api/auth/status、/api/auth/logout 外的所有 /api/ 请求均被后端门禁拦截（403 E-PASSWORD-REQUIRED）。
+- 数据库迁移：app_users 新增 must_change_password、initial_credential_issued 两列，
+  新增 login_security 表（user_name 主键、尝试次数、失败次数、锁定截止时间）；均为幂等迁移，旧库启动自动完成。
+- 部署脚本（deploy/ 母版，发布包根目录与源码包 deploy/ 子目录同步带出）：
+  InstallService.bat 在注册 HKLM Run 后新增 if exist 判断并以 start "" 立即启动托盘；
+  UninstallService.bat 在删除 Run 项前新增 taskkill /IM MediaLibTray.exe /F 并轮询等待退出。
+  其余 4 个脚本（StopService / RestartService / StartService / start.bat）不变，仍为生产验证过的母版。
+- 运行依赖：目标机除 .NET 10 ASP.NET Core Runtime 外，还需 .NET 10 Windows Desktop Runtime
+  （仅供托盘程序使用，主服务不依赖；未安装时主服务仍可正常运行，仅托盘无法启动）。
+- 前端 favicon 由原图标改为 bw.ico；前端、托盘与主程序图标统一取各自最接近的 32×32。
+
+四、升级注意事项
+- 升级前必须先彻底停止旧服务 / 进程（确认任务管理器无 MediaLib.exe 或 Windows 服务已停止），
+  再解压覆盖，否则 Windows 文件锁定会导致 MediaLib.dll 未替换、仍运行旧代码；app_data 目录
+  （数据库 / 密钥 / 日志 / 凭据文件）请保留，不要删除。
+- 新增 Windows Desktop Runtime 10 依赖：请先按安装部署手册在目标机安装，否则托盘程序无法启动
+  （不影响主服务）。卸载服务时会一并关闭托盘；下次登录托盘由 HKLM Run 以普通权限自动拉起，
+  安装时由提权会话立即启动的那一次为高权限，二者行为差异属预期。
+- 默认口令策略变化：新库首次启动会在 app_data 生成随机管理员口令与凭据文件，请在服务器本地
+  查看该文件后登录并改密；存量库若 admin 仍为历史默认口令，升级后该账号被标记强制改密
+  （口令本身不重置），首次登录须在专用页面改密后才能使用其他功能。
+- 登录新增图形验证码：自动化脚本 / 监控如需登录，须先取 /api/auth/captcha 并在
+   请求中携带验证码；4 次 / 分钟与 5 次锁定 30 分钟策略对所有人（不区分 IP）生效。
+- /health/ready 已移除：若有外部监控依赖该端点的详细指标，请改用 /health/live（仅存活探测）；
+  需要详细指标请登录后调用 /api/dashboard。
+- TMDB 默认代理仍为 http://127.0.0.1:19090，需确认在 MediaLib 所在机器可用且已启动；
+  代理不可用或需直连请在设置页把 tmdb.proxyUrl 留空后重启，代理地址变更需重启生效。
+- 服务仍监听 http://0.0.0.0:5080（由 appsettings.json 的 Kestrel 配置决定），远程访问需放行
+  TCP 5080；仍支持以 Windows 服务方式启动（MEDIALIB_AS_SERVICE=true），日志位于 app_data/logs/
+  按自然日分割。运行日志请关注磁盘占用并按需清理过期 .log。
+
+五、验证记录
+- 构建：后端 dotnet build -c Release 0 警告 0 错误；前端 npm run build 通过；托盘 Release 构建通过。
+- 安全修复隔离冒烟（独立临时目录，未触碰在用生产服务）：
+  SEC-001 任意路径 / .. 穿越 / 畸形命名 / 非 SQLite 文件头 / junction 均被拒且哨兵表仍在，
+  拒绝尝试审计写入成功，合法 SQLite 备份恢复正常并生成 .before-restore；
+  SEC-002 随机口令生成且日志无明文、匿名路径提示无口令、首登 403 硬拦截、弱口令拒绝、
+  强改密后解锁并删除凭据文件、重启轮换后旧口令失效、凭据丢失自动轮换、存量默认口令不重置但被标记；
+  SEC-003 验证码一次性、不存在用户 / 验证码错不计失败、5 次失败锁定 30 分钟且期满自动清零、
+  每分钟第 5 次返回 429、拒绝审计完整；
+  SEC-004+005 冒烟：/health/live 返回 200 纯文本 OK，/health/ready 端点已移除（不再返回内部指标），
+  /api/maintenance/migrations 匿名返回 401 E-AUTH。
+- 托盘：图标随服务状态切换、右键菜单五项与双击打开控制台均经源码核对；部署脚本由 deploy/ 母版复制，
+  InstallService 注册 Run 后启动托盘、UninstallService 先退出托盘再删 Run 项。
+- 发布包验证：两个 zip 文件名、包内 VERSION.txt、本说明版本号一致；发布包采用
+  dotnet publish -c Release --self-contained false（portable），主程序与托盘程序均发布，
+  发布包根目录带 MediaLibTray.exe；6 个脚本取自 deploy/ 母版；源码包带 deploy/ 子目录且排除
+  wwwroot/bin/obj/app_data/node_modules/dist；解压后隔离冒烟覆盖启动、健康端点、静态资源、
+  登录鉴权与数据库初始化。

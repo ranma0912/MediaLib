@@ -55,7 +55,8 @@ public sealed class ReorganizeService
                 }
                 // 文件清单只反映源目录扫描结果：源文件字段（path/path_norm/size/ext/container）始终保留，
                 // 整理仅以 organize_state 标记状态；目标路径记录在批次快照中供撤销与检索批次使用。
-                await _db.ExecuteAsync("UPDATE media_files SET organize_state='Organized',updated_at=$p0 WHERE id=$p1",
+                // 节点推进：Planned → Organized（与物理整理成功同事务语义）
+                await _db.ExecuteAsync("UPDATE media_files SET organize_state='Organized',flow_stage='Organized',updated_at=$p0 WHERE id=$p1",
                     Db.NowText(), item.MediaFileId);
                 await _catalog.RefreshFtsAsync(new[] { item.MediaFileId });
                 ok++;
@@ -109,8 +110,8 @@ public sealed class ReorganizeService
             {
                 if (item.OpType is "HardLink" or "Copy") FileSystemOps.Delete(item.After);
                 else FileSystemOps.Move(item.After, item.Before);
-                // 源文件路径始终未变，撤销仅清除整理状态标记。
-                await _db.ExecuteAsync("UPDATE media_files SET organize_state='None',updated_at=$p0 WHERE id=$p1",
+                // 源文件路径始终未变，撤销仅清除整理状态标记；节点 Organized → Planned
+                await _db.ExecuteAsync("UPDATE media_files SET organize_state='None',flow_stage='Planned',updated_at=$p0 WHERE id=$p1 AND flow_stage='Organized'",
                     Db.NowText(), item.MediaFileId);
                 await _catalog.RefreshFtsAsync(new[] { item.MediaFileId });
                 ok++;
@@ -130,17 +131,16 @@ public sealed class ReorganizeService
     }
 
     /// <summary>
-    /// 按文件回退（跨环节）：把选中的已整理文件先撤销物理整理（回退到源路径、清 organize_state），
-    /// 再撤销匹配确认（Confirmed→Pending），使文件直接回到「匹配待办」。
-    /// 物理逆操作按批次快照逐文件查找；HardLink/Copy 删除目标副本，Move 回移源文件。
-    /// 未找到快照或目标缺失时仅清状态标记并给出提示，不中断其余文件。
+    /// 按文件逐级回退（Organized → Planned）：撤销物理整理（目标副本删除/源文件回移）、清 organize_state、
+    /// 节点回退到 Planned（预演节点），保留匹配关联（作品/Selected 不动）。
+    /// 物理逆操作按批次快照逐文件查找；物理动作失败时节点不回退，忠实反映物理状态。
+    /// 这是四节点状态机的第一级回退；继续退回已确认/待办请在预演页与匹配页逐级操作。
     /// </summary>
     public async Task<object> RollbackFilesToPendingAsync(List<long> fileIds, string user, CancellationToken ct)
     {
         if (fileIds == null || fileIds.Count == 0) return new { reverted = 0, needAttention = 0, requested = 0, detail = new List<object>() };
         var distinct = fileIds.Distinct().ToList();
         var detail = new List<object>();
-        var toRollbackMatch = new List<long>();
         int reverted = 0, needAttention = 0;
 
         // 汇总所有已完成/部分完成的批次快照，建立 mediaFileId → 逆操作项（取最后一次成功整理）。
@@ -159,27 +159,28 @@ public sealed class ReorganizeService
         foreach (var id in distinct)
         {
             ct.ThrowIfCancellationRequested();
-            var row = await _db.FirstAsync("SELECT id,path,organize_state,match_state FROM media_files WHERE id=$p0", id);
+            var row = await _db.FirstAsync("SELECT id,path,organize_state,match_state,flow_stage FROM media_files WHERE id=$p0", id);
             if (row == null) { detail.Add(new { fileId = id, result = "Skipped", reason = "文件不存在" }); needAttention++; continue; }
+            var stage = row["flow_stage"] as string ?? FlowService.Pending;
             var orgState = row["organize_state"] as string ?? "";
-            var matchState = row["match_state"] as string ?? "";
 
-            // 未整理：若已确认则直接走匹配回退；否则无需处理。
-            if (orgState != "Organized")
+            // 节点守卫：仅 Organized 节点可撤销整理；其它节点提示已不在整理节点
+            if (stage != FlowService.Organized || orgState != "Organized")
             {
-                if (matchState == "Confirmed") { toRollbackMatch.Add(id); detail.Add(new { fileId = id, result = "MatchOnly", note = "未整理，仅撤销匹配" }); }
-                else { detail.Add(new { fileId = id, result = "Skipped", reason = $"当前状态 {matchState}/{orgState}，无需回退" }); needAttention++; }
+                var hint = stage == FlowService.Planned ? "已在预演节点，无需撤销整理" :
+                           stage == FlowService.Confirmed ? "已在已确认节点" : $"当前节点 {stage}";
+                detail.Add(new { fileId = id, result = "Skipped", reason = $"{hint}，仅已整理节点可回退至预演" });
+                needAttention++;
                 continue;
             }
 
             if (!byFile.TryGetValue(id, out var item) || string.IsNullOrEmpty(item.After))
             {
-                // 无快照：无法定位目标文件，仅清整理标记，交由后续匹配回退，提示人工核对物理文件。
-                await _db.ExecuteAsync("UPDATE media_files SET organize_state='None',updated_at=$p0 WHERE id=$p1", Db.NowText(), id);
+                // 无快照：无法定位目标文件，仍回退节点到 Planned 并清整理标记，提示人工核对物理文件。
+                await _db.ExecuteAsync("UPDATE media_files SET organize_state='None',flow_stage='Planned',updated_at=$p0 WHERE id=$p1 AND flow_stage='Organized'", Db.NowText(), id);
                 await _catalog.RefreshFtsAsync(new[] { id });
-                if (matchState == "Confirmed") toRollbackMatch.Add(id);
-                detail.Add(new { fileId = id, result = "StateReset", note = "未找到整理快照，已清整理标记；请人工核对物理文件" });
-                needAttention++;
+                detail.Add(new { fileId = id, result = "StateReset", note = "未找到整理快照，已回退节点并清整理标记；请人工核对物理文件" });
+                reverted++;
                 continue;
             }
 
@@ -195,10 +196,10 @@ public sealed class ReorganizeService
             {
                 if (!File.Exists(item.After))
                 {
-                    // 目标已不在（可能已被外部移动/整批撤销），只清状态。
-                    await _db.ExecuteAsync("UPDATE media_files SET organize_state='None',updated_at=$p0 WHERE id=$p1", Db.NowText(), id);
-                    if (matchState == "Confirmed") toRollbackMatch.Add(id);
-                    detail.Add(new { fileId = id, result = "StateReset", note = "目标文件不存在，已清整理标记" });
+                    // 目标已不在（可能已被外部移动/整批撤销），回退节点并清整理标记。
+                    await _db.ExecuteAsync("UPDATE media_files SET organize_state='None',flow_stage='Planned',updated_at=$p0 WHERE id=$p1 AND flow_stage='Organized'", Db.NowText(), id);
+                    detail.Add(new { fileId = id, result = "StateReset", note = "目标文件不存在，已回退节点并清整理标记" });
+                    reverted++;
                     needAttention++;
                 }
                 else if (item.OpType is not ("HardLink" or "Copy") && File.Exists(item.Before))
@@ -210,11 +211,13 @@ public sealed class ReorganizeService
                 {
                     if (item.OpType is "HardLink" or "Copy") FileSystemOps.Delete(item.After);
                     else FileSystemOps.Move(item.After, item.Before);
-                    await _db.ExecuteAsync("UPDATE media_files SET organize_state='None',updated_at=$p0 WHERE id=$p1", Db.NowText(), id);
+                    // 物理逆操作成功后才回退节点 Organized → Planned，保留匹配关联
+                    var n = await _db.ExecuteAsync("UPDATE media_files SET organize_state='None',flow_stage='Planned',updated_at=$p0 WHERE id=$p1 AND flow_stage='Organized'", Db.NowText(), id);
                     await _catalog.RefreshFtsAsync(new[] { id });
-                    if (matchState == "Confirmed") toRollbackMatch.Add(id);
-                    reverted++;
-                    detail.Add(new { fileId = id, result = "Success", before = item.Before, after = item.After, opType = item.OpType });
+                    reverted += n > 0 ? 1 : 0;
+                    detail.Add(new { fileId = id, result = n > 0 ? "Success" : "Failed", before = item.Before, after = item.After, opType = item.OpType,
+                        note = n > 0 ? "已撤销整理，回退至预演节点" : "节点并发改动，物理已回退但节点未变更，请核对" });
+                    if (n <= 0) needAttention++;
                 }
             }
             catch (Exception ex)
@@ -227,14 +230,9 @@ public sealed class ReorganizeService
             ct.ThrowIfCancellationRequested();
         }
 
-        // 联动撤销匹配：此时文件 organize_state 已为 None，满足匹配回退前置条件。
-        object matchResult = new { rolledBack = 0, skipped = 0 };
-        if (toRollbackMatch.Count > 0)
-            matchResult = await _matches.RollbackToPendingAsync(toRollbackMatch, user);
-
-        await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'回退至匹配待办',$p1,$p2,$p3)",
+        await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'整理回退至预演',$p1,$p2,$p3)",
             user, string.Join(",", distinct), reverted > 0 ? "成功" : "需关注", Db.NowText());
-        return new { reverted, needAttention, requested = distinct.Count, matchResult, detail };
+        return new { reverted, needAttention, requested = distinct.Count, detail };
     }
 
     /// <summary>

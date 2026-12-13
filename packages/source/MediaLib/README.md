@@ -35,10 +35,10 @@ cd web && npm run dev
 
 首次启动自动建库、种子化全部配置项与管理员账号：
 
-- 默认登录：`admin` / `MediaLib@2026`（角色 R4）。部署到非本机环境后应立即改密。
+- 初始登录：首次启动自动生成随机管理员密码（角色 R4），口令写入应用目录下 `app_data/initial-admin-credential.txt`；登录页只提示该文件路径、不显示口令，首次登录后必须修改密码。未改密前若凭据文件丢失，重启服务会自动轮换口令并重建该文件。
 - 数据库：`src/MediaLib/app_data/medialib.db`；DataProtection 密钥：`app_data/keys/`；备份：`app_data/backups/`。
 - 运行日志：`app_data/logs/medialib-yyyyMMdd.log`（Debug 级、纯文本、按自然日自动分割，路径与级别分别由 `appsettings.json` 的 `MediaLib:LogDirectory`、`MediaLib:FileLogLevel` 配置；控制台输出级别不受影响）。
-- 健康检查：`/health/live`、`/health/ready`；前端任意路由回退到 `index.html`。
+- 健康检查：`/health/live`（匿名，仅返回 OK，供容器/代理探测）；前端任意路由回退到 `index.html`。
 - 以 Windows 服务运行：设置环境变量 `MEDIALIB_AS_SERVICE=true` 后使用服务宿主安装。
 
 关键配置项（管理页「配置」或 `PUT /api/config`，键名形如 `scan.roots`）：
@@ -70,7 +70,7 @@ cd web && npm run dev
 | FR-15 | 配置落库+版本/热加载、备份恢复、FTS 修复、日志、审计、健康检查 | `ConfigService`、`MaintenanceService` |
 | P-01~P-20 | 管理端页面：仪表盘/检索/文件/作品/匹配/预演/批次/任务/监控/日志/配置/审计/关于 | `web/src/views`、`App.vue`、`router` |
 
-角色权限矩阵在 `Auth/AuthService.cs`，R1~R4 分级；默认账号 `admin / MediaLib@2026`（R4），部署后请立即修改。
+角色权限矩阵在 `Auth/AuthService.cs`，R1~R4 分级；首次启动创建随机口令的 `admin`（R4）并强制首次改密，详见安装部署手册。
 
 ## 4. 冒烟验证记录（已完成）
 
@@ -99,9 +99,9 @@ cd web && npm run dev
 
 仅在用户明确要求打包时才递增版本、生成对应版本的发布说明并重打 zip；日常改动不自动升版本。索引见 `docs/release-notes/README.md`：
 
-- 当前版本：`docs/release-notes/V1.0.12.txt`
-- 历史版本：`docs/release-notes/V1.0.0.txt`、`docs/release-notes/V1.0.3.txt`、`docs/release-notes/V1.0.4.txt`、`docs/release-notes/V1.0.5.txt`、`docs/release-notes/V1.0.6.txt`、`docs/release-notes/V1.0.7.txt`、`docs/release-notes/V1.0.8.txt`、`docs/release-notes/V1.0.9.txt`、`docs/release-notes/V1.0.10.txt`、`docs/release-notes/V1.0.11.txt`
+- 当前版本：`docs/release-notes/V1.0.17.txt`
+- 历史版本：`docs/release-notes/V1.0.0.txt`、`docs/release-notes/V1.0.3.txt`、`docs/release-notes/V1.0.4.txt`、`docs/release-notes/V1.0.5.txt`、`docs/release-notes/V1.0.6.txt`、`docs/release-notes/V1.0.7.txt`、`docs/release-notes/V1.0.8.txt`、`docs/release-notes/V1.0.9.txt`、`docs/release-notes/V1.0.10.txt`、`docs/release-notes/V1.0.11.txt`、`docs/release-notes/V1.0.12.txt`、`docs/release-notes/V1.0.13.txt`、`docs/release-notes/V1.0.14.txt`、`docs/release-notes/V1.0.15.txt`、`docs/release-notes/V1.0.16.txt`
 - 编写模板：`docs/release-notes/TEMPLATE.txt`
 
 规则：一个版本一个文本，文件名与 `VERSION.txt` 中的版本号严格一致；说明随发布包与源码包一起分发，旧版本说明不覆盖不删除。
-交付 zip 文件名同样带版本号，如 `MediaLib-发布包-V1.0.12.zip`、`MediaLib-源码包-V1.0.12.zip`。
+交付 zip 文件名同样带版本号，如 `MediaLib-发布包-V1.0.17.zip`、`MediaLib-源码包-V1.0.17.zip`。

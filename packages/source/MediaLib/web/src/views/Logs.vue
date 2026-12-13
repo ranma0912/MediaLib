@@ -35,7 +35,7 @@ onMounted(load)
           <td class="small">{{ l.message }}</td><td class="path small">{{ l.file || '' }}</td>
         </tr>
       </tbody></table>
-      <Pager :total="logsPaging.total.value" v-model:page="logsPaging.page.value" v-model:page-size="logsPaging.pageSize.value" />
+      <Pager :total="logsPaging.total.value" v-model:page="logsPaging.page.value" :page-size="30" />
     </div>
   </div>
 </template>

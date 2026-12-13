@@ -56,6 +56,51 @@ public sealed class Db
                 await alter.ExecuteNonQueryAsync();
             }
         }
+        // 流程节点升级：新增 flow_stage 列（节点唯一真相源：Pending/Confirmed/Planned/Organized/Skipped）
+        using (var info = c.CreateCommand())
+        {
+            info.CommandText = "PRAGMA table_info(media_files)";
+            using var reader = await info.ExecuteReaderAsync();
+            var exists = false;
+            while (await reader.ReadAsync())
+                if (string.Equals(reader["name"] as string, "flow_stage", StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+            if (!exists)
+            {
+                using var alter = c.CreateCommand();
+                alter.CommandText = "ALTER TABLE media_files ADD COLUMN flow_stage TEXT NOT NULL DEFAULT 'Pending'";
+                await alter.ExecuteNonQueryAsync();
+                // 按旧字段回填初始节点（幂等：仅本此补列时执行）
+                using var backfill = c.CreateCommand();
+                backfill.CommandText = @"
+                    UPDATE media_files SET flow_stage='Organized' WHERE COALESCE(organize_state,'None')='Organized';
+                    UPDATE media_files SET flow_stage='Skipped' WHERE flow_stage='Pending' AND match_state='Skipped';
+                    UPDATE media_files SET flow_stage='Planned' WHERE flow_stage='Pending' AND match_state='Confirmed'
+                        AND id IN (SELECT media_file_id FROM reorganize_plans rp JOIN plan_sets ps ON ps.id=rp.plan_set_id WHERE ps.state='Draft');
+                    UPDATE media_files SET flow_stage='Confirmed' WHERE flow_stage='Pending' AND match_state='Confirmed';";
+                await backfill.ExecuteNonQueryAsync();
+            }
+        }
+        using (var idx = c.CreateCommand())
+        {
+            idx.CommandText = "CREATE INDEX IF NOT EXISTS ix_media_flow_stage ON media_files(flow_stage);";
+            await idx.ExecuteNonQueryAsync();
+        }
+        // 安全加固：旧库补口令状态列（新库已由 Schema.Sql 建出）
+        foreach (var column in new[] { "must_change_password", "initial_credential_issued" })
+        {
+            using var info = c.CreateCommand();
+            info.CommandText = "PRAGMA table_info(app_users)";
+            using var reader = await info.ExecuteReaderAsync();
+            var exists = false;
+            while (await reader.ReadAsync())
+                if (string.Equals(reader["name"] as string, column, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+            if (!exists)
+            {
+                using var alter = c.CreateCommand();
+                alter.CommandText = $"ALTER TABLE app_users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0";
+                await alter.ExecuteNonQueryAsync();
+            }
+        }
     }
 
     public async Task<int> ExecuteAsync(string sql, params object[] args)
@@ -185,11 +230,13 @@ CREATE TABLE IF NOT EXISTS media_files (
  scan_state TEXT NOT NULL DEFAULT 'Indexed',
  match_state TEXT NOT NULL DEFAULT 'Pending',
  organize_state TEXT NOT NULL DEFAULT 'None',
+ flow_stage TEXT NOT NULL DEFAULT 'Pending',
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_media_volume ON media_files(volume_id, organize_state);
 CREATE INDEX IF NOT EXISTS ix_media_match ON media_files(match_state);
+CREATE INDEX IF NOT EXISTS ix_media_flow_stage ON media_files(flow_stage);
 CREATE TABLE IF NOT EXISTS works (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  title TEXT NOT NULL,
@@ -382,7 +429,16 @@ CREATE TABLE IF NOT EXISTS app_users (
  password_hash TEXT NOT NULL,
  role TEXT NOT NULL DEFAULT 'R1',
  display_name TEXT,
- created_at TEXT NOT NULL
+ created_at TEXT NOT NULL,
+ must_change_password INTEGER NOT NULL DEFAULT 0,
+ initial_credential_issued INTEGER NOT NULL DEFAULT 0
+);
+-- SEC-003：登录限速与账户锁定状态（按用户名，跨重启持久化）
+CREATE TABLE IF NOT EXISTS login_security (
+ user_name TEXT PRIMARY KEY,
+ attempts TEXT NOT NULL DEFAULT '',
+ fail_count INTEGER NOT NULL DEFAULT 0,
+ locked_until TEXT NOT NULL DEFAULT ''
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_media USING fts5(
  media_id UNINDEXED, title, overview, episode_title, role_name, person_name, file_name, path,

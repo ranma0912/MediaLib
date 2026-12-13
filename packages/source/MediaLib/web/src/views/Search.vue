@@ -6,7 +6,7 @@ import Pager from '../components/Pager.vue'
 
 const store = useAppStore()
 const q = ref(''), actor = ref(''), type = ref(''), year = ref(''), container = ref(''), status = ref('')
-const page = ref(1), size = ref(20), data = ref<any>({ items: [], total: 0 }), loading = ref(false)
+const page = ref(1), size = ref(30), data = ref<any>({ items: [], total: 0 }), loading = ref(false)
 
 async function search() {
   loading.value = true
@@ -60,7 +60,7 @@ const statusLabel: Record<string, string> = { Organized: '已整理', Confirmed:
           </tr>
         </tbody>
       </table>
-      <Pager :total="data.total" v-model:page="page" v-model:page-size="size" @update:page="search" />
+      <Pager :total="data.total" v-model:page="page" :page-size="30" @update:page="search" />
     </div>
   </div>
 </template>

@@ -37,7 +37,7 @@ onMounted(load)
             <td>{{ w.title }}<div class="small muted">{{ w.original_title }}</div></td><td><span class="tag">{{ w.type }}</span></td><td>{{ w.year }}</td><td class="small">{{ w.source }}:{{ w.external_id }}</td>
           </tr>
         </tbody></table>
-        <Pager :total="worksPaging.total.value" v-model:page="worksPaging.page.value" v-model:page-size="worksPaging.pageSize.value" />
+        <Pager :total="worksPaging.total.value" v-model:page="worksPaging.page.value" :page-size="30" />
       </div>
       <div class="card">
         <div v-if="!selected" class="empty">选择左侧作品查看详情与编辑字段。</div>
@@ -58,7 +58,7 @@ onMounted(load)
           <div v-if="!episodes.length" class="small muted">无剧集信息。</div>
           <template v-else>
             <table><thead><tr><th>S</th><th>E</th><th>剧集名</th></tr></thead><tbody><tr v-for="e in episodePaging.paged.value" :key="e.id"><td>{{ e.season_no }}</td><td>{{ e.episode_no }}</td><td class="small">{{ e.title }}</td></tr></tbody></table>
-            <Pager :total="episodePaging.total.value" v-model:page="episodePaging.page.value" v-model:page-size="episodePaging.pageSize.value" />
+            <Pager :total="episodePaging.total.value" v-model:page="episodePaging.page.value" :page-size="30" />
           </template>
           <h3 style="margin-top:18px">主演 / 角色（{{ cast.length }}）</h3>
           <div class="small muted" v-if="!cast.length">无演职员记录。</div>

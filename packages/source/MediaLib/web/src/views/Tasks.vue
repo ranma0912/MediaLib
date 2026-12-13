@@ -34,7 +34,7 @@ onMounted(load)
           </td>
         </tr>
       </tbody></table>
-      <Pager :total="tasksPaging.total.value" v-model:page="tasksPaging.page.value" v-model:page-size="tasksPaging.pageSize.value" />
+      <Pager :total="tasksPaging.total.value" v-model:page="tasksPaging.page.value" :page-size="30" />
     </div>
   </div>
 </template>

@@ -149,7 +149,8 @@ const labels: Record<string, string> = {
   'match.sourcePriority': '数据源优先级', 'match.autoThreshold': '自动确认阈值（分）',
   'match.language': '检索语言', 'match.region': '地区', 'match.cacheTtlDays': '匹配缓存有效期（天）',
   'tmdb.credential': 'TMDB Bearer 令牌', 'tmdb.apiKey': 'TMDB API 密钥',
-  'tmdb.useBearer': '优先使用 Bearer 认证', 'tmdb.timeoutMs': 'TMDB 请求超时（毫秒）', 'tmdb.retryMax': 'TMDB 最大重试次数',
+  'tmdb.useBearer': '优先使用 Bearer 认证', 'tmdb.timeoutMs': 'TMDB 请求超时（毫秒，最低 8000）', 'tmdb.retryMax': 'TMDB 最大重试次数',
+  'tmdb.proxyUrl': 'TMDB 代理地址（重启生效，留空则直连）', 'tmdb.maxRequestsPerSecond': 'TMDB 每秒最大请求数（合规节流，1-40）',
   'anidb.client': 'AniDB 客户端标识', 'anidb.clientver': 'AniDB 客户端版本',
   'anidb.udpCredential': 'AniDB UDP 凭据', 'anidb.localUdpPort': '本地 UDP 端口',
   'anidb.maxPagesPer2s': '每 2 秒最大请求页数', 'anidb.titleDumpPath': '标题转储文件路径',
@@ -186,8 +187,10 @@ const options: Record<string, string[]> = {
   'match.autoThreshold': ['70', '80', '85', '90', '95'],
   'match.language': ['zh-CN', 'en-US', 'ja-JP'], 'match.region': ['CN', 'US', 'JP'],
   'match.cacheTtlDays': ['30', '90', '180', '365'],
-  'tmdb.useBearer': ['true', 'false'], 'tmdb.timeoutMs': ['8000', '15000', '30000', '60000'],
-  'tmdb.retryMax': ['0', '1', '2', '3', '5'],
+  'tmdb.useBearer': ['true', 'false'], 'tmdb.timeoutMs': ['8000', '12000', '15000', '30000'],
+  'tmdb.retryMax': ['0', '1', '2', '3'],
+  'tmdb.proxyUrl': ['http://127.0.0.1:19090', ''],
+  'tmdb.maxRequestsPerSecond': ['5', '10', '20', '40'],
   'anidb.client': ['medialib'], 'anidb.clientver': ['1', '2'],
   'anidb.maxPagesPer2s': ['1', '2', '3'], 'anidb.localUdpPort': ['0', '9000', '9001'],
   'anidb.titleDumpPath': ['app_data/anidb-titles.db'],
@@ -267,7 +270,76 @@ async function validateIgnoreRules(): Promise<boolean> {
     return true
   } catch (e) { store.error(e); return false }
 }
+// 配置输入合规校验（与后端 ConfigValidator 同构）：key -> 错误说明
+const configIssues = ref<Record<string, string>>({})
+const enums: Record<string, string[]> = {
+  'auth.mode': ['App', 'None'],
+  'ops.logLevel': ['Debug', 'Information', 'Warning', 'Error'],
+  'template.illegalCharPolicy': ['ReplaceUnderscore', 'Remove', 'ReplaceHyphen'],
+  'strategy.default': ['HardLink', 'Copy', 'Move', 'Symlink'],
+  'strategy.conflictPolicy': ['Skip', 'Overwrite', 'Rename'],
+  'strategy.autoConfirmMode': ['Direct', 'Manual', 'Off'],
+  'match.language': ['zh-CN', 'en-US', 'ja-JP']
+}
+const intRanges: Record<string, [number, number]> = {
+  'match.autoThreshold': [0, 100], 'tmdb.timeoutMs': [1000, 300000],
+  'tmdb.retryMax': [0, 10], 'tmdb.maxRequestsPerSecond': [1, 40],
+  'anidb.maxPagesPer2s': [1, 100], 'watch.internalBufferSize': [4096, 65536],
+  'ops.backupRetention': [1, 365]
+}
+const fullWidthQuotes = /[\u201C\u201D\u2018\u2019\uFF02\uFF07]/
+// 返回错误说明，null 表示合规
+function validateItem(i: any): string | null {
+  const key = i.group + '.' + i.key
+  const v = draft.value[key] ?? ''
+  if (i.isCredential) return null
+  if (i.valueType === 'Json') {
+    if (fullWidthQuotes.test(v)) return '包含中文全角引号（“ ” ‘ ’），请改为英文半角引号 " \' '
+    let parsed: any
+    try { parsed = JSON.parse(v) } catch { return '不是合法的 JSON，请检查括号、逗号与引号' }
+    const arrayKeys = ['scan.roots', 'scan.excludePatterns', 'scan.extWhitelist', 'match.sourcePriority', 'strategy.fallbackChain']
+    if (arrayKeys.includes(key)) {
+      if (!Array.isArray(parsed)) return '必须是 JSON 数组，例如 ["值1","值2"]'
+      if (parsed.some((x: any) => typeof x !== 'string' || !x.trim())) return '数组元素必须是非空字符串'
+      if (key === 'scan.roots' && parsed.some((x: string) => x.split(/[\\/]/).includes('..'))) return '扫描根路径不能包含 .. 段'
+    }
+    if (key === 'queue.maxConcurrencyByType') {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '必须是 JSON 对象，例如 {"Scan":1}'
+      if (Object.values(parsed).some((n: any) => !Number.isInteger(n) || n < 1)) return '各项并发数必须是不小于 1 的整数'
+    }
+    return null
+  }
+  if (i.valueType === 'Int') {
+    if (!/^-?\d+$/.test(v.trim())) return '必须为整数'
+    const n = Number(v)
+    const range = intRanges[key]
+    if (range) { if (n < range[0]) return `不能小于 ${range[0]}`; if (n > range[1]) return `不能大于 ${range[1]}` }
+    else if (n < 0) return '不能为负数'
+    return null
+  }
+  if (i.valueType === 'Bool') return /^(true|false)$/i.test(v.trim()) ? null : '必须为 true 或 false'
+  // 枚举型配置在后端未显式声明 ValueType（默认 String），须先按 key 校验取值。
+  const allowed = enums[key]
+  if (allowed) return allowed.some(a => a.toLowerCase() === v.trim().toLowerCase()) ? null : `取值必须是：${allowed.join(' / ')}`
+  if (i.valueType === 'Lines' || i.valueType === 'String' || i.isCredential) return null
+  return null
+}
+function validateAllConfig(): boolean {
+  const issues: Record<string, string> = {}
+  for (const i of visible.value) {
+    const msg = validateItem(i)
+    if (msg) issues[i.group + '.' + i.key] = msg
+  }
+  configIssues.value = issues
+  return Object.keys(issues).length === 0
+}
+function clearConfigIssue(key: string) { if (configIssues.value[key]) { const n = { ...configIssues.value }; delete n[key]; configIssues.value = n } }
+
 async function save() {
+  if (!validateAllConfig()) {
+    store.notify(`有 ${Object.keys(configIssues.value).length} 项配置不合规，已标红，请修正后再保存`)
+    return
+  }
   if (!await validateParseRules()) return
   if (!await validateIgnoreRules()) return
   const payload: Record<string,string> = {}
@@ -279,6 +351,7 @@ async function save() {
   }
   try {
     const r = await api.put('/api/config', payload)
+    configIssues.value = {}
     store.notify(`已写入数据库并热加载，配置版本 ${r.version}`)
     await load()
   } catch (e) { store.error(e) }
@@ -314,7 +387,7 @@ onMounted(() => { load(); loadRestartInfo() })
       <div class="tabs">
         <div v-for="t in tabs" :key="t.key" class="tab" :class="{active:tab===t.key}" @click="tab=t.key">{{ t.label }}</div>
       </div>
-      <div v-for="i in visible" :key="i.group+'.'+i.key" style="border-bottom:1px solid var(--line);padding:10px 0;display:grid;grid-template-columns:260px 1fr;gap:12px;align-items:start">
+      <div v-for="i in visible" :key="i.group+'.'+i.key" class="config-row" :class="{ invalid: !!configIssues[i.group+'.'+i.key] }" style="border-bottom:1px solid var(--line);padding:10px 0;display:grid;grid-template-columns:260px 1fr;gap:12px;align-items:start">
         <div>
           <div class="small"><strong>{{ labelOf(i.group + '.' + i.key) }}</strong></div>
           <div class="path small muted">{{ i.group }}.{{ i.key }}</div>
@@ -322,7 +395,7 @@ onMounted(() => { load(); loadRestartInfo() })
         </div>
         <div>
           <template v-if="i.valueType === 'Json'">
-            <textarea v-model="draft[i.group+'.'+i.key]" rows="3" style="width:100%"></textarea>
+            <textarea v-model="draft[i.group+'.'+i.key]" rows="3" style="width:100%" @input="clearConfigIssue(i.group+'.'+i.key)"></textarea>
             <div v-if="optsOf(i.group + '.' + i.key, i.valueType).length" class="small muted" style="margin-top:3px">
               常用值：<span v-for="(o,idx) in optsOf(i.group + '.' + i.key, i.valueType)" :key="idx" class="tag" style="cursor:pointer;margin-right:5px" @click="draft[i.group+'.'+i.key] = o">{{ o }}</span>
             </div>
@@ -397,7 +470,11 @@ onMounted(() => { load(); loadRestartInfo() })
             :options="optsOf(i.group + '.' + i.key, i.valueType)"
             :type="i.isCredential ? 'password' : 'text'"
             :include-current="!i.isCredential"
-            :placeholder="optsOf(i.group + '.' + i.key, i.valueType).length ? '可下拉选择或直接输入' : '请输入'" />
+            :placeholder="optsOf(i.group + '.' + i.key, i.valueType).length ? '可下拉选择或直接输入' : '请输入'"
+            @update:model-value="clearConfigIssue(i.group+'.'+i.key)" />
+          <div v-if="configIssues[i.group+'.'+i.key]" class="config-error">
+            ⚠ {{ configIssues[i.group+'.'+i.key] }}
+          </div>
         </div>
       </div>
       <div class="small muted" style="margin-top:14px">

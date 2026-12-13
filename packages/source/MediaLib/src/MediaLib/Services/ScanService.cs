@@ -1,6 +1,7 @@
 using MediaLib.Config;
 using MediaLib.Data;
 using MediaLib.Infrastructure;
+using MediaLib.Models;
 using Microsoft.Data.Sqlite;
 
 namespace MediaLib.Services;
@@ -18,6 +19,22 @@ public sealed class ScanService
         var added = 0; var changed = 0; var missing = 0; var failed = 0; var total = 0;
         var errors = new List<object>();
         var roots = cfg.ScanRoots;
+
+        // 全量扫描防呆：清空索引前必须确认扫描根有效，否则拒绝清空，
+        // 避免配置解析失败（如全角引号导致空列表）时误删既有文件索引。
+        if (clear)
+        {
+            var validRoots = roots.Count(r =>
+            {
+                try { return Directory.Exists(PathUtil.Normalize(r)); }
+                catch { return false; }
+            });
+            if (validRoots == 0)
+                throw new AppException("E-SCAN-ROOT",
+                    roots.Count == 0
+                        ? "扫描根目录为空或配置格式无效（请检查是否为英文半角引号的 JSON 数组），未清空既有索引"
+                        : "配置的扫描根目录均不存在或无权限访问，未清空既有索引", 422);
+        }
 
         if (clear)
         {

@@ -37,7 +37,7 @@ onMounted(load)
       <table v-else><thead><tr><th>ID</th><th>路径</th><th>类型</th><th>稳定状态</th><th>次数</th><th>关联批次</th></tr></thead><tbody>
         <tr v-for="e in eventsPaging.paged.value" :key="e.id"><td>{{ e.id }}</td><td class="path small">{{ e.path }}</td><td>{{ e.event_type }}</td><td><span class="tag" :class="e.stable_state === 'Stable' ? 'ok' : e.stable_state === 'Timeout' ? 'err' : 'warn'">{{ e.stable_state }}</span></td><td>{{ e.event_count }}</td><td>{{ e.batch_id || '—' }}</td></tr>
       </tbody></table>
-      <Pager :total="eventsPaging.total.value" v-model:page="eventsPaging.page.value" v-model:page-size="eventsPaging.pageSize.value" />
+      <Pager :total="eventsPaging.total.value" v-model:page="eventsPaging.page.value" :page-size="30" />
     </div>
   </div>
 </template>
