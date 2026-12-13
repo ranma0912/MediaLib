@@ -1,5 +1,7 @@
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\packages\release\MediaLib\MediaLib.exe
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\packages\release\MediaLib\appsettings.json
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\packages\release\MediaLib\Assets\blue.ico
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\packages\release\MediaLib\Assets\bw.ico
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\packages\release\MediaLib\MediaLib.dll
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\packages\release\MediaLib\MediaLib.deps.json
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\packages\release\MediaLib\MediaLib.runtimeconfig.json
