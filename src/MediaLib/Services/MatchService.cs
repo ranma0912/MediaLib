@@ -21,12 +21,19 @@ public sealed class MatchService
         var file = await _db.FirstAsync("SELECT path FROM media_files WHERE id=$p0", fileId);
         if (file == null) throw new AppException("E-FILE", "文件不存在", 404);
         var parse = _parser.Parse((string)file["path"]);
-        var titles = string.IsNullOrWhiteSpace(titleOverride) ? parse.Candidates.Take(3) : new[] { titleOverride };
+        var overridden = !string.IsNullOrWhiteSpace(titleOverride);
+        var titles = overridden ? new[] { titleOverride } : parse.Candidates.Take(3);
+        // 手工输入片名时按输入文本重新判断剧集数/年份：原文件名可能带集数（如 "- 08"），
+        // 但用户输入的可能是电影名，沿用旧解析会把检索限定成 tv 导致查不到。
+        var searchParse = overridden ? _parser.Parse(titleOverride) : parse;
+        // 同时提取到片名与剧集数 → 只检索剧集/电视类，不检索电影类；
+        // 仅提取到片名（无剧集数）→ 电影与电视都检索。AniDB 本身即剧集类来源，始终参与。
+        var hasEpisode = searchParse.Episode.HasValue && (overridden || searchParse.Candidates.Count > 0);
         var candidates = new List<CandidateRecord>();
         foreach (var t in titles)
         {
             ct.ThrowIfCancellationRequested();
-            try { candidates.AddRange(await _tmdb.SearchAsync(t, parse.Year, parse.Type, ct)); }
+            try { candidates.AddRange(await _tmdb.SearchAsync(t, searchParse.Year, hasEpisode, ct)); }
             catch (AppException) { }
             try { candidates.AddRange(await _anidb.SearchAsync(t, ct)); }
             catch (AppException) { }
@@ -36,11 +43,13 @@ public sealed class MatchService
         {
             try
             {
-                var detail = cand.Source == "TMDB" ? await _tmdb.DetailsAsync(cand.ExternalId, parse.Type, ct) : await _anidb.HttpAnimeAsync(cand.ExternalId, ct);
+                var detail = cand.Source == "TMDB" ? await _tmdb.DetailsAsync(cand.ExternalId, searchParse.Type, ct) : await _anidb.HttpAnimeAsync(cand.ExternalId, ct);
                 if (detail != null) candidates[candidates.IndexOf(cand)] = detail with { Confidence = cand.Confidence, Source = cand.Source };
             }
             catch (AppException) { }
         }
+        // 简介不足 4 个字符的结果视为无效，不入库也不返回（两个来源统一过滤）。
+        candidates = candidates.Where(c => (c.Overview ?? "").Trim().Length >= 4).ToList();
         foreach (var rec in candidates)
         {
             await _db.ExecuteAsync(@"INSERT INTO match_records(media_file_id,source,external_id,confidence,payload,fetched_at,cache_expires_at,state)
@@ -73,8 +82,8 @@ public sealed class MatchService
         return rows;
     }
 
-    /// <summary>批量自动处理：对所有待办文件逐个检索媒体信息；本次检索候选恰好唯一的文件自动确认入库。</summary>
-    public async Task<object> AutoProcessAsync(string user, CancellationToken ct)
+    /// <summary>批量自动处理：对所有待办文件逐个检索媒体信息；本次检索候选恰好唯一的文件自动确认入库。report 为可选进度回调（percent, stage, processed, total）。</summary>
+    public async Task<object> AutoProcessAsync(string user, CancellationToken ct, Action<int, string, int, int> report = null)
     {
         var files = await _db.QueryAsync(@"SELECT id FROM media_files
             WHERE match_state IN ('Pending','Conflict') OR EXISTS
@@ -82,6 +91,9 @@ public sealed class MatchService
             ORDER BY id LIMIT 5000");
         var details = new List<object>();
         int autoConfirmed = 0, needManual = 0, failed = 0;
+        var total = files.Count;
+        var processed = 0;
+        report?.Invoke(0, $"已就绪，共 {total} 个待处理文件", 0, total);
         foreach (var f in files)
         {
             ct.ThrowIfCancellationRequested();
@@ -117,7 +129,11 @@ public sealed class MatchService
                 failed++;
                 details.Add(new { fileId, result = "failed", error = ex.Message });
             }
+            processed++;
+            var percent = total == 0 ? 100 : (int)Math.Floor(processed * 100.0 / total);
+            report?.Invoke(percent, $"已处理 {processed}/{total}（自动确认 {autoConfirmed} · 需人工 {needManual} · 失败 {failed}）", processed, total);
         }
+        report?.Invoke(100, "完成", total, total);
         return new
         {
             total = files.Count,
@@ -179,6 +195,54 @@ public sealed class MatchService
             await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'跳过入库',$p1,'成功',$p2)",
                 user, string.Join(",", distinct), Db.NowText());
         return count;
+    }
+
+    /// <summary>
+    /// 匹配回退：把选中的已确认（Confirmed）文件退回待办（Pending）。
+    /// 清除 Selected 匹配记录与作品关联并刷新 FTS；作品档案本身保留为历史，不删除。
+    /// 仅处理 Confirmed 且未整理（organize_state&lt;&gt;'Organized'）的文件——已整理文件须先走整理回退。
+    /// </summary>
+    public async Task<object> RollbackToPendingAsync(List<long> fileIds, string user)
+    {
+        if (fileIds == null || fileIds.Count == 0) return new { rolledBack = 0, skipped = 0, requested = 0 };
+        var distinct = fileIds.Distinct().ToList();
+        var now = Db.NowText();
+        var rolledBack = new List<long>();
+        var skipped = new List<object>();
+        await using var conn = _db.Open();
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+        try
+        {
+            foreach (var id in distinct)
+            {
+                var row = await _db.FirstCoreAsync(conn, tx, "SELECT match_state,organize_state FROM media_files WHERE id=$p0", id);
+                if (row == null) { skipped.Add(new { fileId = id, reason = "文件不存在" }); continue; }
+                var matchState = row["match_state"] as string ?? "";
+                var organizeState = row["organize_state"] as string ?? "";
+                if (matchState != "Confirmed") { skipped.Add(new { fileId = id, reason = $"当前状态 {matchState}，仅已确认文件可回退" }); continue; }
+                if (organizeState == "Organized") { skipped.Add(new { fileId = id, reason = "文件已整理，请先在「重整理预演」执行回退" }); continue; }
+
+                // 断开作品关联并重置匹配记录：Selected → Candidate，清 user 标记；其余记录回到 Candidate 供重新检索。
+                await _db.ExecuteCoreAsync(conn, tx,
+                    "UPDATE match_records SET work_id=NULL,state='Candidate',user_confirmed=0,user_edited=0 WHERE media_file_id=$p0 AND state='Selected'", id);
+                await _db.ExecuteCoreAsync(conn, tx,
+                    "UPDATE match_records SET work_id=NULL,state='Candidate' WHERE media_file_id=$p0 AND state IN ('Ignored','Conflict')", id);
+                await _db.ExecuteCoreAsync(conn, tx,
+                    "UPDATE media_files SET match_state='Pending',updated_at=$p0 WHERE id=$p1", now, id);
+                rolledBack.Add(id);
+            }
+            await tx.CommitAsync();
+        }
+        catch { await tx.RollbackAsync(); throw; }
+
+        if (rolledBack.Count > 0)
+        {
+            // FTS 聚合依赖 Selected 记录；关联清除后重建这些文件的索引，避免命中已撤销的作品信息。
+            await _catalog.RefreshFtsAsync(rolledBack);
+            await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'匹配回退',$p1,'成功',$p2)",
+                user, string.Join(",", rolledBack), Db.NowText());
+        }
+        return new { rolledBack = rolledBack.Count, skipped = skipped.Count, requested = distinct.Count, skippedDetail = skipped };
     }
 
     private static long CandidateRecordId(object candidate)

@@ -39,7 +39,7 @@ public sealed class CatalogService
         {
             workId = Convert.ToInt64(await _db.ScalarCoreAsync(c, tx, @"INSERT INTO works(title,original_title,aliases,type,year,release_date,overview,episode_count,season_count,source,external_id,fetched_at,protected_fields)
               VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10,$p11,$p12) RETURNING id",
-              rec.Title, rec.OriginalTitle, aliases, rec.Source == "AniDB" ? "anime" : rec.SeasonCount > 1 || rec.Episodes.Count > 1 ? "tv" : "movie",
+              rec.Title, rec.OriginalTitle, aliases, DetermineWorkType(rec),
               rec.Year, NormalizeDate(rec.ReleaseDate), rec.Overview, rec.EpisodeCount, rec.SeasonCount, rec.Source, rec.ExternalId, now, protectedFields ? "[\"title\",\"overview\"]" : null));
         }
         foreach (var ep in rec.Episodes.Take(500))
@@ -60,6 +60,21 @@ public sealed class CatalogService
         }
         await _db.ExecuteCoreAsync(c, tx, "UPDATE media_files SET match_state='Confirmed',updated_at=$p0 WHERE id=$p1", now, mediaFileId);
         return workId;
+    }
+
+    /// <summary>作品类型优先取候选的媒体类别前缀（movie:/tv:），兼容历史数据的启发式回退。</summary>
+    private static string DetermineWorkType(CandidateRecord rec)
+    {
+        if (rec.Source == "AniDB") return "anime";
+        var eid = rec.ExternalId ?? "";
+        var colon = eid.IndexOf(':');
+        if (colon > 0)
+        {
+            var prefix = eid[..colon];
+            if (prefix == "movie") return "movie";
+            if (prefix == "tv") return "tv";
+        }
+        return rec.SeasonCount > 1 || rec.Episodes.Count > 1 ? "tv" : "movie";
     }
 
     public static List<string> Tokenize(string text)

@@ -13,10 +13,11 @@ public sealed class ReorganizeService
     private readonly Db _db;
     private readonly ConfigService _cfg;
     private readonly CatalogService _catalog;
+    private readonly MatchService _matches;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.OrdinalIgnoreCase);
 
-    public ReorganizeService(Db db, ConfigService cfg, CatalogService catalog)
-    { _db = db; _cfg = cfg; _catalog = catalog; }
+    public ReorganizeService(Db db, ConfigService cfg, CatalogService catalog, MatchService matches)
+    { _db = db; _cfg = cfg; _catalog = catalog; _matches = matches; }
 
     public async Task<object> ExecuteAsync(long batchId, ITaskContext ctx, CancellationToken ct)
     {
@@ -126,6 +127,114 @@ public sealed class ReorganizeService
         await _db.ExecuteAsync("UPDATE operation_batches SET state=$p0,finished_at=$p1,revoke_results=$p2 WHERE id=$p3", state, Db.NowText(), Api.J(results), batchId);
         await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'批次撤销',$p1,$p2,$p3)", "system", batchId, state, Db.NowText());
         return new { batchId, state, success = ok, failed = fail, results };
+    }
+
+    /// <summary>
+    /// 按文件回退（跨环节）：把选中的已整理文件先撤销物理整理（回退到源路径、清 organize_state），
+    /// 再撤销匹配确认（Confirmed→Pending），使文件直接回到「匹配待办」。
+    /// 物理逆操作按批次快照逐文件查找；HardLink/Copy 删除目标副本，Move 回移源文件。
+    /// 未找到快照或目标缺失时仅清状态标记并给出提示，不中断其余文件。
+    /// </summary>
+    public async Task<object> RollbackFilesToPendingAsync(List<long> fileIds, string user, CancellationToken ct)
+    {
+        if (fileIds == null || fileIds.Count == 0) return new { reverted = 0, needAttention = 0, requested = 0, detail = new List<object>() };
+        var distinct = fileIds.Distinct().ToList();
+        var detail = new List<object>();
+        var toRollbackMatch = new List<long>();
+        int reverted = 0, needAttention = 0;
+
+        // 汇总所有已完成/部分完成的批次快照，建立 mediaFileId → 逆操作项（取最后一次成功整理）。
+        var batches = await _db.QueryAsync("SELECT id,before_after_snapshot FROM operation_batches WHERE state IN ('Done','PartiallyCompleted') ORDER BY id");
+        var byFile = new Dictionary<long, SnapshotItem>();
+        foreach (var b in batches)
+        {
+            var raw = b["before_after_snapshot"] as string;
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            List<SnapshotItem> items;
+            try { items = JsonSerializer.Deserialize<List<SnapshotItem>>(raw, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new(); }
+            catch { continue; }
+            foreach (var item in items) byFile[item.MediaFileId] = item; // 后写覆盖前写 → 最后一次
+        }
+
+        foreach (var id in distinct)
+        {
+            ct.ThrowIfCancellationRequested();
+            var row = await _db.FirstAsync("SELECT id,path,organize_state,match_state FROM media_files WHERE id=$p0", id);
+            if (row == null) { detail.Add(new { fileId = id, result = "Skipped", reason = "文件不存在" }); needAttention++; continue; }
+            var orgState = row["organize_state"] as string ?? "";
+            var matchState = row["match_state"] as string ?? "";
+
+            // 未整理：若已确认则直接走匹配回退；否则无需处理。
+            if (orgState != "Organized")
+            {
+                if (matchState == "Confirmed") { toRollbackMatch.Add(id); detail.Add(new { fileId = id, result = "MatchOnly", note = "未整理，仅撤销匹配" }); }
+                else { detail.Add(new { fileId = id, result = "Skipped", reason = $"当前状态 {matchState}/{orgState}，无需回退" }); needAttention++; }
+                continue;
+            }
+
+            if (!byFile.TryGetValue(id, out var item) || string.IsNullOrEmpty(item.After))
+            {
+                // 无快照：无法定位目标文件，仅清整理标记，交由后续匹配回退，提示人工核对物理文件。
+                await _db.ExecuteAsync("UPDATE media_files SET organize_state='None',updated_at=$p0 WHERE id=$p1", Db.NowText(), id);
+                await _catalog.RefreshFtsAsync(new[] { id });
+                if (matchState == "Confirmed") toRollbackMatch.Add(id);
+                detail.Add(new { fileId = id, result = "StateReset", note = "未找到整理快照，已清整理标记；请人工核对物理文件" });
+                needAttention++;
+                continue;
+            }
+
+            var key = PathUtil.NormKey(item.After);
+            var gate = _locks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+            if (!await gate.WaitAsync(TimeSpan.FromMilliseconds(_cfg.Current.Int("exec.lockTimeoutMs", 30000)), ct))
+            {
+                detail.Add(new { fileId = id, result = "Failed", reason = "执行锁超时，未回退" });
+                needAttention++;
+                continue;
+            }
+            try
+            {
+                if (!File.Exists(item.After))
+                {
+                    // 目标已不在（可能已被外部移动/整批撤销），只清状态。
+                    await _db.ExecuteAsync("UPDATE media_files SET organize_state='None',updated_at=$p0 WHERE id=$p1", Db.NowText(), id);
+                    if (matchState == "Confirmed") toRollbackMatch.Add(id);
+                    detail.Add(new { fileId = id, result = "StateReset", note = "目标文件不存在，已清整理标记" });
+                    needAttention++;
+                }
+                else if (item.OpType is not ("HardLink" or "Copy") && File.Exists(item.Before))
+                {
+                    detail.Add(new { fileId = id, result = "Failed", reason = "源路径已被占用，跳过回移以避免覆盖" });
+                    needAttention++;
+                }
+                else
+                {
+                    if (item.OpType is "HardLink" or "Copy") FileSystemOps.Delete(item.After);
+                    else FileSystemOps.Move(item.After, item.Before);
+                    await _db.ExecuteAsync("UPDATE media_files SET organize_state='None',updated_at=$p0 WHERE id=$p1", Db.NowText(), id);
+                    await _catalog.RefreshFtsAsync(new[] { id });
+                    if (matchState == "Confirmed") toRollbackMatch.Add(id);
+                    reverted++;
+                    detail.Add(new { fileId = id, result = "Success", before = item.Before, after = item.After, opType = item.OpType });
+                }
+            }
+            catch (Exception ex)
+            {
+                var cls = ex is AppException ae ? ae.ErrorClass : "E-FILE";
+                detail.Add(new { fileId = id, result = "Failed", reason = ex.Message, errorClass = cls });
+                needAttention++;
+            }
+            finally { gate.Release(); }
+            ct.ThrowIfCancellationRequested();
+        }
+
+        // 联动撤销匹配：此时文件 organize_state 已为 None，满足匹配回退前置条件。
+        object matchResult = new { rolledBack = 0, skipped = 0 };
+        if (toRollbackMatch.Count > 0)
+            matchResult = await _matches.RollbackToPendingAsync(toRollbackMatch, user);
+
+        await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'回退至匹配待办',$p1,$p2,$p3)",
+            user, string.Join(",", distinct), reverted > 0 ? "成功" : "需关注", Db.NowText());
+        return new { reverted, needAttention, requested = distinct.Count, matchResult, detail };
     }
 
     /// <summary>

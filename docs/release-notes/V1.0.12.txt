@@ -1,0 +1,79 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.12（智能检索分流·流程回退·后台自动匹配版）
+发布日期    : 2026-12-13
+交付包      : MediaLib-发布包-V1.0.12.zip / MediaLib-源码包-V1.0.12.zip
+对应说明    : docs/release-notes/V1.0.12.txt
+基线版本    : V1.0.11（本版合并 V1.0.11 打包后累积的全部未发布改动）
+
+一、新增
+- 匹配回退（已确认 → 待办）：新增 `POST /api/matches/rollback`（批量按 fileIds），仅处理已确认（Confirmed）
+  且未整理的文件，把 Selected 匹配记录回退为 Candidate、清除作品关联与用户确认标记、状态复位为 Pending，
+  重建 FTS 索引并写审计；作品档案（works）作为历史保留不删除。新增 `GET /api/matches/confirmed`
+  供前端列出可回退文件。匹配待办页底部新增“已确认文件 · 回退至待办”区，独立勾选、带确认提示。
+- 整理跨环节回退（已整理 → 匹配待办）：`ReorganizeService.RollbackFilesToPendingAsync` 按批次快照逐文件
+  逆向物理操作（HardLink/Copy 删除目标副本、Move 回移源路径），清整理标记、重建 FTS，再联动撤销匹配确认，
+  使文件直接回到匹配待办。新增 `POST /api/plans/rollback`，异步任务执行，入队前抑制文件监控避免回退触发重扫。
+  找不到快照或目标缺失时只清标记并提示人工核对，不中断其他文件。重整理预演页已确认文件表新增独立回退勾选列与按钮。
+- 自动匹配独立后台队列：新增 `AutoMatchQueue : BackgroundService`，拥有独立 Channel 与后台线程，
+  与通用 TaskQueue 完全隔离，批量自动匹配不再占用通用任务队列；串行执行避免并发写库；入队去重
+  （已有任务运行时复用同一 taskId）、支持取消。进度实时落库 tasks.progress/stage 并经 SignalR `TaskProgress`
+  推送（type=AutoMatch）。新增 `GET /api/matches/auto/status?taskId=` 查询进度与结果、
+  `POST /api/matches/auto/cancel` 取消任务。`MatchService.AutoProcessAsync` 新增可选进度回调
+  （percent/stage/processed/total），每处理完一个文件上报一次。
+- 前端自动处理进度展示：匹配待办页自动处理改为入队即返回，不再阻塞页面；卡片显示进度条（百分比、
+  阶段、已处理/总数）、取消按钮、完成结果汇总。进度走 SignalR 实时推送 + 1.5 秒轮询任务状态兜底，
+  断连或离开页面后恢复也能正确显示。
+
+二、修复
+- 手工输入片名后“重新检索”无效：根因是前端 `search()` 每次执行都把输入框 `title` 清空，且
+  `POST /api/matches/search` 请求体只带 fileId、不带 title，后端读到的覆盖片名恒为空，仍按文件名解析结果检索。
+  修复为从“重新检索”入口保留输入并把 `title` 提交后端，同时支持回车触发；从“检索候选”入口仍清空并走文件名解析。
+  后端在传入片名时按输入文本重新解析剧集数/年份/类型，避免沿用原文件名集数（如 “- 08”）把类别限定为 tv
+  导致输入的电影名查不到。
+- 异步回退任务崩溃（`IFeatureCollection has been disposed`）：根因是任务 lambda 捕获了 `ctx.User`，
+  请求结束后 HttpContext 已释放。改为在请求内先取 `ctx.User.Identity.Name` 局部变量再捕获。
+- 检索类别与 ID 撞号：TMDB 电影与电视 ID 是两套独立编号（如 movie/123 与 tv/123），原候选 external_id
+  只存纯数字，同时检索两类时会串号并触发数据库唯一键冲突。
+
+三、变更
+- 检索类别按剧集数分流：源文件名同时提取到片名和剧集数时，TMDB 只检索剧集/电视（tv）类，不检索电影（movie）类；
+  只有片名、无剧集数时 movie 与 tv 都检索；手工输入片名时按输入文本重新判断。AniDB 本身为剧集类来源，始终参与。
+- 候选 external_id 改为带类型前缀 `movie:<id>` / `tv:<id>`；`TmdbClient.DetailsAsync` 与季集请求新增前缀解析，
+  兼容历史纯数字 ID 回退；作品入库类型优先按前缀判定，保留原有季集数启发式回退。
+- 检索结果过滤：详情补全后统一过滤简介 Trim 后不足 4 个字符的候选，两个来源都生效，不入库也不返回前端。
+- `POST /api/matches/auto` 由同步长请求改为异步入队，立即返回 `{taskId, created}`；原有返回值结构
+  （total/autoConfirmed/needManual/failed/details）改由任务结果的 `result` 字段提供。
+- `Program.cs` 注册 `AutoMatchQueue` 为单例并挂载为后台服务。
+
+四、升级注意事项
+- 升级前必须先彻底停止旧服务/进程（确认任务管理器无 `MediaLib.exe` 或 Windows 服务已停止），再解压覆盖，
+  否则 Windows 文件锁定会导致 DLL 未替换；`app_data` 目录请保留，不要删除。
+- 本版与 V1.0.11 数据库兼容，无需手工改库；新增任务沿用现有 tasks 表（type=AutoMatch），不新增表结构。
+- 服务仍监听 `http://0.0.0.0:5080`（由 `appsettings.json` 的 Kestrel 配置决定），远程访问需放行 TCP 5080；
+  凭据配置与默认账号改密要求不变。
+- 自动检索分流依赖正确的文件名解析：带集数文件只查剧集类，若片名实为电影请到匹配待办手工输入片名重新检索。
+  启用自动检索并确认前请先配置 TMDB/AniDB 凭据；无凭据时检索为空，文件仍留在待办页。
+- 回退操作会清除匹配与作品关联并可能逆向物理整理（撤销 Copy/HardLink 目标、Move 回移源文件），
+  执行前请确认目标文件未被外部程序占用；执行后如提示“快照缺失/目标不存在，需人工核对”，请按提示检查文件位置。
+- 前端进度展示依赖 SignalR（`/hubs/progress`）；若反向代理部署，请允许 WebSocket 升级，
+  否则仍可通过 1.5 秒轮询任务状态看到进度。
+- 服务仍支持以 Windows 服务方式启动（`MEDIALIB_AS_SERVICE=true`），日志位于 `app_data/logs/` 按自然日分割。
+
+五、验证记录
+- 后端 `dotnet build -c Debug`：0 警告、0 错误（本机仓库为 SHA-256，构建加
+  `-p:EnableSourceControlManagerQueries=false -p:EnableSourceLink=false` 绕过 SourceLink 本地校验）；
+  前端 `npm run build`：构建通过，产物已同步到 `src/MediaLib/wwwroot` 与 Debug 运行目录。
+- 检索分流验证：带集数文件只请求 tv 端点、无集数文件请求 movie+tv；手工输入片名重新检索能按输入返回候选；
+  简介不足 4 字的候选被过滤；movie/tv 同号不再串号，作品类型按前缀正确入库。
+- 匹配回退验证（隔离实例）：Confirmed/None → Pending/None，匹配记录 Selected→Candidate 且 work_id 清空，
+  FTS 重建为源文件名，审计写入回退记录；作品档案保留。
+- 整理回退验证（隔离实例）：Confirmed/Organized → Pending/None，Copy 目标文件删除、源文件保留，
+  FTS 与审计正确；异步任务 Completed，修复 HttpContext 释放问题后无异常。
+- 自动队列验证（隔离实例）：入队返回 taskId；进度实时落库（观察到 66%、已处理 2/3）；
+  完成状态 Completed 且 result 统计正确（3 待办 → 3 需人工、0 失败）；有 Running 任务时重复入队
+  返回 created=false 并复用同一 taskId；取消接口把 Running 改为 Canceling。
+- 发布包验证：两个 zip 文件名、包内 `VERSION.txt`、本说明版本号一致；发布包采用
+  `dotnet publish -c Release --self-contained false`（portable），包内首项与历史包一致；
+  源码包排除 `wwwroot/bin/obj/app_data/node_modules/dist`；解压冒烟覆盖 health、首页、登录、
+  鉴权、静态资源、数据库初始化与新 API 端点，全部通过。

@@ -75,6 +75,8 @@ builder.Services.AddSingleton<MaintenanceService>();
 builder.Services.AddSingleton<RestartSupervisor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TaskQueue>());
 builder.Services.AddSingleton<TaskQueue>();
+builder.Services.AddSingleton<AutoMatchQueue>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AutoMatchQueue>());
 builder.Services.AddSingleton<WatchService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<WatchService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MaintenanceService>());

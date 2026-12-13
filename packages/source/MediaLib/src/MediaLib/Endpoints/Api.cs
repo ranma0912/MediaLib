@@ -332,11 +332,29 @@ public static class Api
             var items = await matches.SearchForFileAsync(L(b, "fileId"), S(b, "title"), ctx.RequestAborted);
             return Ok(new { candidates = items }, ctx);
         });
-        app.MapPost("/api/matches/auto", async (HttpContext ctx, MatchService matches, ConfigService cfg) =>
+        app.MapPost("/api/matches/auto", async (HttpContext ctx, AutoMatchQueue auto) =>
         {
             ctx.Require("match");
-            matches.SetCacheDays(cfg.Current.CacheTtlDays);
-            return Ok(await matches.AutoProcessAsync(ctx.User.Identity.Name, ctx.RequestAborted), ctx);
+            // 入队到专用后台队列独立执行，HTTP 立即返回 taskId；进度经 SignalR 推送，可用 /api/matches/auto/status 轮询。
+            var (taskId, created) = await auto.EnqueueAsync(ctx.User.Identity.Name);
+            return Ok(new { taskId, created }, ctx);
+        });
+        app.MapGet("/api/matches/auto/status", async (HttpContext ctx, AutoMatchQueue auto) =>
+        {
+            ctx.Require("view");
+            var id = Q(ctx, "taskId");
+            if (string.IsNullOrWhiteSpace(id)) throw new AppException("E-PARAM", "缺少 taskId", 400);
+            var status = await auto.StatusAsync(id);
+            if (status == null) throw new AppException("E-FILE", "任务不存在", 404);
+            return Ok(status, ctx);
+        });
+        app.MapPost("/api/matches/auto/cancel", async (HttpContext ctx, AutoMatchQueue auto) =>
+        {
+            ctx.Require("match");
+            var b = await Body(ctx);
+            var id = S(b, "taskId");
+            if (string.IsNullOrWhiteSpace(id)) throw new AppException("E-PARAM", "缺少 taskId", 400);
+            return Ok(new { cancelled = await auto.CancelAsync(id) }, ctx);
         });
         app.MapPost("/api/matches/{id:long}/confirm", async (long id, HttpContext ctx, MatchService matches, AuthService auth) =>
         {
@@ -359,6 +377,24 @@ public static class Api
             var ids = Ls(b, "fileIds");
             var skipped = await matches.SkipFilesAsync(ids, ctx.User.Identity.Name);
             return Ok(new { skipped, requested = ids.Count }, ctx);
+        });
+        // 已确认待回退文件列表（未整理），供匹配回退勾选
+        app.MapGet("/api/matches/confirmed", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(await db.QueryAsync(@"SELECT f.id,f.path,f.match_state,f.organize_state,
+                (SELECT title FROM match_records m JOIN works w ON w.id=m.work_id
+                 WHERE m.media_file_id=f.id AND m.state='Selected' LIMIT 1) hit_title
+                FROM media_files f WHERE f.match_state='Confirmed' AND COALESCE(f.organize_state,'None')<>'Organized'
+                ORDER BY f.id"), ctx);
+        });
+        // 匹配回退：把选中的已确认文件退回待办（清除 Selected 关联与作品关联）
+        app.MapPost("/api/matches/rollback", async (HttpContext ctx, MatchService matches) =>
+        {
+            ctx.Require("match");
+            var b = await Body(ctx);
+            var ids = Ls(b, "fileIds");
+            return Ok(await matches.RollbackToPendingAsync(ids, ctx.User.Identity.Name), ctx);
         });
         app.MapPost("/api/matches/{id:long}/retry", async (long id, HttpContext ctx, Db db, MatchService matches, ConfigService cfg) =>
         {
@@ -407,6 +443,44 @@ public static class Api
             await plans.ExcludeAsync(L(b, "planId"), B(b, "excluded", true));
             return Ok(new { updated = true }, ctx);
         });
+        // 按文件回退至匹配待办（跨环节）：撤销物理整理 + 撤销匹配确认，异步执行并抑制自触发扫描
+        app.MapPost("/api/plans/rollback", async (HttpContext ctx, Db db, ReorganizeService reorganize, TaskQueue queue, WatchService watch) =>
+        {
+            ctx.Require("organize");
+            var b = await Body(ctx);
+            var ids = Ls(b, "fileIds");
+            if (ids.Count == 0) throw new AppException("E-PATH", "fileIds 不能为空", 400);
+            // 抑制源路径与目标路径，避免回退触发 watcher 重新入库
+            var paths = new List<string>();
+            foreach (var id in ids)
+            {
+                var row = await db.FirstAsync("SELECT path FROM media_files WHERE id=$p0", id);
+                if (row != null) paths.Add((string)row["path"]);
+            }
+            var batches = await db.QueryAsync("SELECT before_after_snapshot FROM operation_batches WHERE state IN ('Done','PartiallyCompleted')");
+            foreach (var bt in batches)
+            {
+                var raw = bt["before_after_snapshot"] as string;
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                try
+                {
+                    using var d = JsonDocument.Parse(raw);
+                    foreach (var it in d.RootElement.EnumerateArray())
+                    {
+                        if (!ids.Contains(it.TryGetProperty("mediaFileId", out var m) && m.TryGetInt64(out var mv) ? mv : 0)) continue;
+                        if (it.TryGetProperty("before", out var bf) && bf.ValueKind == JsonValueKind.String) paths.Add(bf.GetString()!);
+                        if (it.TryGetProperty("after", out var af) && af.ValueKind == JsonValueKind.String) paths.Add(af.GetString()!);
+                    }
+                }
+                catch { /* 快照损坏时跳过，回退方法内亦有兜底 */ }
+            }
+            watch.Suppress(paths);
+            // 任务异步执行时 HttpContext 已释放，用户名必须在请求内取出再捕获
+            var user = ctx.User.Identity.Name;
+            var taskId = await queue.EnqueueAsync("Rollback", (c, ct) => reorganize.RollbackFilesToPendingAsync(ids, user, ct), user, string.Join(",", ids));
+            return Ok(new { taskId, requested = ids.Count }, ctx);
+        });
+
         app.MapPost("/api/plans/{id:long}/confirm", async (long id, HttpContext ctx, PlanService plans, TaskQueue queue, ReorganizeService reorganize, WatchService watch, Db db) =>
         {
             ctx.Require("organize");

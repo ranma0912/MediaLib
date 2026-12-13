@@ -27,6 +27,8 @@ const noExecutableReason = computed(() => {
 const confirmed = ref<any[]>([]), confirmedTotal = ref(0)
 const confirmedPage = ref(1), confirmedSize = ref(20), confirmedLoading = ref(false)
 const checked = ref<number[]>([])
+// 回退选择（独立于生成预演的勾选）：仅已整理文件需要跨环节回退，已确认未整理文件也可回退匹配
+const rollbackChecked = ref<number[]>([]), rollingBack = ref(false)
 const allChecked = computed(() => confirmed.value.length > 0 && confirmed.value.every((f: any) => checked.value.includes(f.fileId)))
 
 async function load() {
@@ -44,6 +46,7 @@ async function loadConfirmed() {
     // 仅保留仍在本页的勾选项，避免跨页残留导致误生成
     const ids = new Set(confirmed.value.map((f: any) => f.fileId))
     checked.value = checked.value.filter(id => ids.has(id))
+    rollbackChecked.value = rollbackChecked.value.filter(id => ids.has(id))
   } catch (e) { store.error(e) } finally { confirmedLoading.value = false }
 }
 function toggleAll() {
@@ -52,6 +55,30 @@ function toggleAll() {
 }
 function toggle(id: number) {
   checked.value = checked.value.includes(id) ? checked.value.filter(x => x !== id) : [...checked.value, id]
+}
+function toggleRollback(id: number) {
+  rollbackChecked.value = rollbackChecked.value.includes(id) ? rollbackChecked.value.filter(x => x !== id) : [...rollbackChecked.value, id]
+}
+function toggleAllRollback() {
+  const ids = confirmed.value.map((f: any) => f.fileId)
+  rollbackChecked.value = allRollbackChecked.value ? rollbackChecked.value.filter(id => !ids.includes(id)) : Array.from(new Set([...rollbackChecked.value, ...ids]))
+}
+const allRollbackChecked = computed(() => confirmed.value.length > 0 && confirmed.value.every((f: any) => rollbackChecked.value.includes(f.fileId)))
+async function rollbackToMatches() {
+  const ids = [...rollbackChecked.value]
+  if (!ids.length) return store.notify('请先勾选要回退的文件')
+  const organized = confirmed.value.filter((f: any) => ids.includes(f.fileId) && f.organizeState === 'Organized').length
+  const msg = organized
+    ? `确定将选中的 ${ids.length} 个文件回退至匹配待办吗？其中 ${organized} 个已整理文件将撤销整理、物理文件回移原位，并清除匹配关联。`
+    : `确定将选中的 ${ids.length} 个已确认文件回退至匹配待办吗？将清除匹配与作品关联。`
+  if (!window.confirm(msg)) return
+  rollingBack.value = true
+  try {
+    const r = await api.post('/api/plans/rollback', { fileIds: ids })
+    store.notify(`回退任务已提交：${r.taskId}，共 ${r.requested} 个文件`)
+    rollbackChecked.value = []
+    await loadConfirmed(); await load()
+  } catch (e) { store.error(e) } finally { rollingBack.value = false }
 }
 async function create() {
   if (!checked.value.length) return store.notify('请先勾选要生成预演的文件')
@@ -100,16 +127,20 @@ onMounted(() => {
         <select v-model="strategy"><option value="">自动（按配置）</option><option value="HardLink">硬链接</option><option value="Copy">复制</option><option value="Move">重命名/移动</option></select>
         <button class="btn" :disabled="confirmedLoading" @click="loadConfirmed">刷新</button>
         <button class="btn primary" :disabled="!checked.length || !store.can('organize')" @click="create">生成预演（已选 {{ checked.length }}）</button>
+        <button class="btn danger" :disabled="!rollbackChecked.length || rollingBack || !store.can('organize')" @click="rollbackToMatches">{{ rollingBack ? '回退中…' : `回退至匹配待办 (${rollbackChecked.length})` }}</button>
       </div>
+      <div class="small muted" style="margin-bottom:8px">第一列勾选用于生成预演；「回退」列勾选用于退回匹配待办（已整理文件会先撤销整理、物理回移）。</div>
       <div v-if="!confirmed.length && !confirmedLoading" class="empty">没有已确认入库的文件。请先在「匹配待办」完成匹配确认。</div>
       <table v-else-if="confirmed.length">
         <thead><tr>
-          <th style="width:34px"><input type="checkbox" :checked="allChecked" @change="toggleAll" title="全选本页" /></th>
+          <th style="width:34px" title="生成预演"><input type="checkbox" :checked="allChecked" @change="toggleAll" title="全选本页（生成预演）" /></th>
+          <th style="width:34px" title="回退至匹配待办"><input type="checkbox" :checked="allRollbackChecked" @change="toggleAllRollback" title="全选本页（回退）" /></th>
           <th>命中片名</th><th>源文件路径</th><th>目标文件路径</th>
         </tr></thead>
         <tbody>
           <tr v-for="f in confirmed" :key="f.fileId">
-            <td><input type="checkbox" :checked="checked.includes(f.fileId)" @change="toggle(f.fileId)" /></td>
+            <td><input type="checkbox" :checked="checked.includes(f.fileId)" @change="toggle(f.fileId)" title="生成预演" /></td>
+            <td><input type="checkbox" :checked="rollbackChecked.includes(f.fileId)" @change="toggleRollback(f.fileId)" title="回退至匹配待办" /></td>
             <td>{{ f.hitTitle }}<div class="small muted">{{ f.type }}<span v-if="f.organizeState === 'Organized'"> · 已整理</span></div></td>
             <td class="path small">{{ f.sourcePath }}</td>
             <td class="path small hl">→ {{ f.targetPath }}</td>

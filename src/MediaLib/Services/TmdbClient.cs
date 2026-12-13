@@ -83,35 +83,59 @@ public sealed class TmdbClient
         return JsonDocument.Parse(payload);
     }
 
-    public async Task<List<CandidateRecord>> SearchAsync(string title, int? year, string type, CancellationToken ct)
+    /// <summary>检索候选。hasEpisode=true（文件名带剧集数）只查剧集/电视；否则电影与电视都查。</summary>
+    public async Task<List<CandidateRecord>> SearchAsync(string title, int? year, bool hasEpisode, CancellationToken ct)
     {
         if (!Configured) return new();
         var lang = _cfg.Current.Language;
-        var searchType = type == "anime" || type == "tv" ? "tv" : "movie";
-        var key = $"tmdb:{searchType}:{title.ToLowerInvariant()}:{year}";
-        var method = searchType == "tv" ? "tv" : "movie";
-        using var doc = await CachedAsync(key, () => GetAsync($"search/{method}?query={Uri.EscapeDataString(title)}&language={Uri.EscapeDataString(lang)}&include_adult=false{(year.HasValue ? $"&year={year}" : "")}", ct));
+        var kinds = hasEpisode ? new[] { "tv" } : new[] { "movie", "tv" };
         var list = new List<CandidateRecord>();
-        if (!doc.RootElement.TryGetProperty("results", out var results)) return list;
-        foreach (var item in results.EnumerateArray().Take(8))
+        foreach (var kind in kinds)
         {
-            var id = item.GetProperty("id").GetInt32();
-            var name = GetStr(item, searchType == "tv" ? "name" : "title");
-            var score = 55.0 + (title.Equals(name, StringComparison.OrdinalIgnoreCase) ? 35 : Similarity(title, name) * 35);
-            if (year.HasValue && GetYear(GetStr(item, searchType == "tv" ? "first_air_date" : "release_date")) is var y && y.HasValue && Math.Abs(y.Value - year.Value) <= 1) score += 8;
-            list.Add(new CandidateRecord("TMDB", id.ToString(), name, GetStr(item, "original_title") ?? GetStr(item, "original_name"),
-                GetStr(item, "overview"), GetYear(GetStr(item, searchType == "tv" ? "first_air_date" : "release_date")),
-                null, null, new(), new(), Math.Min(99, score), item.GetRawText(),
-                GetStr(item, searchType == "tv" ? "first_air_date" : "release_date")));
+            ct.ThrowIfCancellationRequested();
+            var key = $"tmdb:{kind}:{title.ToLowerInvariant()}:{year}";
+            using var doc = await CachedAsync(key, () => GetAsync($"search/{kind}?query={Uri.EscapeDataString(title)}&language={Uri.EscapeDataString(lang)}&include_adult=false{(year.HasValue ? $"&year={year}" : "")}", ct));
+            if (!doc.RootElement.TryGetProperty("results", out var results)) continue;
+            var nameField = kind == "tv" ? "name" : "title";
+            var dateField = kind == "tv" ? "first_air_date" : "release_date";
+            foreach (var item in results.EnumerateArray().Take(8))
+            {
+                var id = item.GetProperty("id").GetInt32();
+                var name = GetStr(item, nameField) ?? "";
+                var score = 55.0 + (title.Equals(name, StringComparison.OrdinalIgnoreCase) ? 35 : Similarity(title, name) * 35);
+                var date = GetStr(item, dateField);
+                if (year.HasValue && GetYear(date) is var y && y.HasValue && Math.Abs(y.Value - year.Value) <= 1) score += 8;
+                // external_id 带类型前缀，避免 movie/123 与 tv/123 在唯一键与缓存上串号
+                list.Add(new CandidateRecord("TMDB", $"{kind}:{id}", name,
+                    GetStr(item, "original_title") ?? GetStr(item, "original_name"),
+                    GetStr(item, "overview"), GetYear(date),
+                    null, null, new(), new(), Math.Min(99, score), item.GetRawText(), date));
+            }
         }
         return list.OrderByDescending(x => x.Confidence).ToList();
     }
 
+    /// <summary>从带类型前缀的 external_id 解析 (媒体类型, 真实 TMDB id)；兼容历史纯数字 id。</summary>
+    private static (string Kind, string Id) ParseExternalId(string externalId, string fallbackType)
+    {
+        if (!string.IsNullOrEmpty(externalId))
+        {
+            var idx = externalId.IndexOf(':');
+            if (idx > 0)
+            {
+                var prefix = externalId[..idx];
+                if (prefix is "tv" or "movie") return (prefix, externalId[(idx + 1)..]);
+            }
+        }
+        var kind = fallbackType == "anime" || fallbackType == "tv" ? "tv" : "movie";
+        return (kind, externalId ?? "");
+    }
+
     public async Task<CandidateRecord> DetailsAsync(string externalId, string type, CancellationToken ct)
     {
-        var searchType = type == "anime" || type == "tv" ? "tv" : "movie";
-        using var doc = await CachedAsync($"tmdb:detail:{searchType}:{externalId}",
-            () => GetAsync($"{searchType}/{externalId}?language={Uri.EscapeDataString(_cfg.Current.Language)}&append_to_response=credits", ct));
+        var (searchType, id) = ParseExternalId(externalId, type);
+        using var doc = await CachedAsync($"tmdb:detail:{searchType}:{id}",
+            () => GetAsync($"{searchType}/{id}?language={Uri.EscapeDataString(_cfg.Current.Language)}&append_to_response=credits", ct));
         var root = doc.RootElement;
         var cast = new List<PersonRecord>();
         if (root.TryGetProperty("credits", out var credits) && credits.TryGetProperty("cast", out var arr))
@@ -123,7 +147,7 @@ public sealed class TmdbClient
             {
                 var no = s.TryGetProperty("season_number", out var sn) ? sn.GetInt32() : 0;
                 if (no <= 0) continue;
-                using var ed = await CachedAsync($"tmdb:season:{externalId}:{no}", () => GetAsync($"tv/{externalId}/season/{no}?language={Uri.EscapeDataString(_cfg.Current.Language)}", ct));
+                using var ed = await CachedAsync($"tmdb:season:{id}:{no}", () => GetAsync($"tv/{id}/season/{no}?language={Uri.EscapeDataString(_cfg.Current.Language)}", ct));
                 if (ed.RootElement.TryGetProperty("episodes", out var eps))
                     foreach (var e in eps.EnumerateArray())
                         episodes.Add(new EpisodeRecord(no, e.TryGetProperty("episode_number", out var en) ? en.GetInt32() : null,

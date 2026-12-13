@@ -99,9 +99,9 @@ cd web && npm run dev
 
 仅在用户明确要求打包时才递增版本、生成对应版本的发布说明并重打 zip；日常改动不自动升版本。索引见 `docs/release-notes/README.md`：
 
-- 当前版本：`docs/release-notes/V1.0.11.txt`
-- 历史版本：`docs/release-notes/V1.0.0.txt`、`docs/release-notes/V1.0.3.txt`、`docs/release-notes/V1.0.4.txt`、`docs/release-notes/V1.0.5.txt`、`docs/release-notes/V1.0.6.txt`、`docs/release-notes/V1.0.7.txt`、`docs/release-notes/V1.0.8.txt`、`docs/release-notes/V1.0.9.txt`
+- 当前版本：`docs/release-notes/V1.0.12.txt`
+- 历史版本：`docs/release-notes/V1.0.0.txt`、`docs/release-notes/V1.0.3.txt`、`docs/release-notes/V1.0.4.txt`、`docs/release-notes/V1.0.5.txt`、`docs/release-notes/V1.0.6.txt`、`docs/release-notes/V1.0.7.txt`、`docs/release-notes/V1.0.8.txt`、`docs/release-notes/V1.0.9.txt`、`docs/release-notes/V1.0.10.txt`、`docs/release-notes/V1.0.11.txt`
 - 编写模板：`docs/release-notes/TEMPLATE.txt`
 
 规则：一个版本一个文本，文件名与 `VERSION.txt` 中的版本号严格一致；说明随发布包与源码包一起分发，旧版本说明不覆盖不删除。
-交付 zip 文件名同样带版本号，如 `MediaLib-发布包-V1.0.11.zip`、`MediaLib-源码包-V1.0.11.zip`。
+交付 zip 文件名同样带版本号，如 `MediaLib-发布包-V1.0.12.zip`、`MediaLib-源码包-V1.0.12.zip`。

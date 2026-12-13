@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { api } from '../api/client'
 import { useAppStore } from '../stores/app'
 import Pager from '../components/Pager.vue'
@@ -10,7 +10,16 @@ const pending = ref<any[]>([]), candidates = ref<any[]>([]), currentFile = ref<a
 const edits = ref<Record<string,string>>({}), loading = ref(false)
 const pendingPaging = usePaging(pending), candidatePaging = usePaging(candidates)
 const autoRunning = ref(false), autoResult = ref<any>(null)
+// 自动处理：入队后在独立后台线程执行，前端通过 SignalR 进度 + 轮询任务状态展示进度
+const autoTaskId = ref(''), autoStatus = ref<any>(null), autoPollTimer = ref<any>(null)
+const liveProgress = computed(() => autoTaskId.value ? store.progress[autoTaskId.value] : null)
+const autoPercent = computed(() => liveProgress.value?.percent ?? autoStatus.value?.progress ?? 0)
+const autoStage = computed(() => liveProgress.value?.stage ?? autoStatus.value?.stage ?? '')
+const autoProcessed = computed(() => liveProgress.value?.processed ?? 0)
+const autoTotal = computed(() => liveProgress.value?.total ?? 0)
 const selected = ref<Set<number>>(new Set()), skipping = ref(false)
+// 已确认文件回退
+const confirmed = ref<any[]>([]), confirmedSelected = ref<Set<number>>(new Set()), rollingBack = ref(false)
 
 function toggleSelected(id: number, checked: boolean) {
   const next = new Set(selected.value)
@@ -32,7 +41,37 @@ function pruneSelection() {
 }
 
 async function load() {
-  try { pending.value = await api.get('/api/matches/pending?size=100000'); pruneSelection() } catch (e) { store.error(e) }
+  try {
+    pending.value = await api.get('/api/matches/pending?size=100000'); pruneSelection()
+    confirmed.value = await api.get('/api/matches/confirmed')
+    const valid = new Set(confirmed.value.map((f: any) => f.id))
+    confirmedSelected.value = new Set([...confirmedSelected.value].filter(id => valid.has(id)))
+  } catch (e) { store.error(e) }
+}
+function toggleConfirmed(id: number, checked: boolean) {
+  const next = new Set(confirmedSelected.value)
+  if (checked) next.add(id); else next.delete(id)
+  confirmedSelected.value = next
+}
+function toggleAllConfirmed(checked: boolean) {
+  const next = new Set(confirmedSelected.value)
+  for (const f of confirmed.value) { if (checked) next.add(f.id); else next.delete(f.id) }
+  confirmedSelected.value = next
+}
+const allConfirmedSelected = () => confirmed.value.length > 0 && confirmed.value.every((f: any) => confirmedSelected.value.has(f.id))
+const someConfirmedSelected = () => confirmed.value.some((f: any) => confirmedSelected.value.has(f.id))
+async function rollbackConfirmed() {
+  const ids = [...confirmedSelected.value]
+  if (!ids.length) return store.notify('请先选择要回退的已确认文件')
+  if (!window.confirm(`确定将选中的 ${ids.length} 个已确认文件退回匹配待办吗？将清除其匹配与作品关联，可重新检索匹配。`)) return
+  rollingBack.value = true
+  try {
+    const r = await api.post('/api/matches/rollback', { fileIds: ids })
+    store.notify(`已回退 ${r.rolledBack} 个文件至待办${r.skipped ? `，跳过 ${r.skipped} 个` : ''}`)
+    confirmedSelected.value = new Set()
+    if (currentFile.value && ids.includes(currentFile.value.id)) { currentFile.value = null; candidates.value = [] }
+    await load()
+  } catch (e) { store.error(e) } finally { rollingBack.value = false }
 }
 async function skipFiles(ids: number[]) {
   if (!ids.length) return store.notify('请先选择要跳过的文件')
@@ -47,9 +86,12 @@ async function skipFiles(ids: number[]) {
 }
 async function skipOne(f: any) { await skipFiles([f.id]) }
 async function skipSelected() { await skipFiles([...selected.value]) }
-async function search(f: any) {
-  currentFile.value = f; title.value = ''; candidates.value = []; edits.value = {}; loading.value = true
-  try { candidates.value = (await api.post('/api/matches/search', { fileId: f.id })).candidates || [] }
+async function search(f: any, useTitle = false) {
+  const override = useTitle ? (title.value || '').trim() : ''
+  currentFile.value = f; candidates.value = []; edits.value = {}; loading.value = true
+  // 从「检索候选」进入时清空输入框；从「重新检索」进入时保留并把输入片名传给后端
+  if (!useTitle) title.value = ''
+  try { candidates.value = (await api.post('/api/matches/search', { fileId: f.id, title: override })).candidates || [] }
   catch (e) { store.error(e) } finally { loading.value = false }
 }
 async function confirm(c: any) {
@@ -73,16 +115,50 @@ async function ignore(c: any) {
 async function autoProcess() {
   if (autoRunning.value) return
   if (!pending.value.length) return store.notify('当前没有待处理文件')
-  autoRunning.value = true; autoResult.value = null
+  autoResult.value = null; autoStatus.value = null
   try {
+    // 入队到专用后台队列，HTTP 立即返回 taskId，不再阻塞页面
     const r = await api.post('/api/matches/auto')
-    autoResult.value = r
-    store.notify(`自动处理完成：唯一候选自动确认 ${r.autoConfirmed} 个，需人工 ${r.needManual} 个${r.failed ? '，失败 ' + r.failed + ' 个' : ''}`)
-    currentFile.value = null; candidates.value = []
-    await load()
-  } catch (e) { store.error(e) } finally { autoRunning.value = false }
+    autoTaskId.value = r.taskId
+    autoRunning.value = true
+    store.notify(r.created ? '自动处理已在后台开始' : '已接入正在运行的自动处理任务')
+    await pollAutoStatus()
+    startAutoPoll()
+  } catch (e) { store.error(e) }
+}
+async function pollAutoStatus() {
+  if (!autoTaskId.value) return
+  try {
+    const s = await api.get(`/api/matches/auto/status?taskId=${encodeURIComponent(autoTaskId.value)}`)
+    autoStatus.value = s
+    if (s.state === 'Completed' || s.state === 'Canceling' || s.state === 'Failed') {
+      stopAutoPoll()
+      autoRunning.value = false
+      if (s.state === 'Completed' && s.result) {
+        try {
+          const res = typeof s.result === 'string' ? JSON.parse(s.result) : s.result
+          autoResult.value = res
+          store.notify(`自动处理完成：唯一候选自动确认 ${res.autoConfirmed} 个，需人工 ${res.needManual} 个${res.failed ? '，失败 ' + res.failed + ' 个' : ''}`)
+        } catch { /* result 解析失败时保留原始进度展示 */ }
+      } else if (s.state === 'Canceling') {
+        store.notify('自动处理已取消')
+      } else if (s.state === 'Failed') {
+        store.error('自动处理失败：' + (s.errorCode || '未知错误'))
+      }
+      currentFile.value = null; candidates.value = []
+      await load()
+    }
+  } catch (e) { /* 轮询失败不打断，等待下次 */ }
+}
+function startAutoPoll() { stopAutoPoll(); autoPollTimer.value = setInterval(pollAutoStatus, 1500) }
+function stopAutoPoll() { if (autoPollTimer.value) { clearInterval(autoPollTimer.value); autoPollTimer.value = null } }
+async function cancelAuto() {
+  if (!autoTaskId.value) return
+  try { await api.post('/api/matches/auto/cancel', { taskId: autoTaskId.value }); store.notify('已发送取消请求') }
+  catch (e) { store.error(e) }
 }
 onMounted(load)
+onUnmounted(stopAutoPoll)
 </script>
 <template>
   <div>
@@ -90,11 +166,24 @@ onMounted(load)
     <div class="card">
       <div class="card-head">
         <h3>自动处理</h3>
-        <button class="btn primary" :disabled="autoRunning || !store.can('match') || !pending.length" @click="autoProcess">
-          {{ autoRunning ? '自动检索确认中…' : '自动检索并确认全部待办' }}
-        </button>
+        <div class="toolbar" style="gap:6px">
+          <button class="btn" v-if="autoRunning" @click="cancelAuto">取消</button>
+          <button class="btn primary" :disabled="autoRunning || !store.can('match') || !pending.length" @click="autoProcess">
+            {{ autoRunning ? '后台处理中…' : '自动检索并确认全部待办' }}
+          </button>
+        </div>
       </div>
-      <div class="small muted">对所有待办文件逐个检索媒体信息；仅当检索结果唯一时自动确认入库，多候选或无结果仍保留在此页供人工处理。</div>
+      <div class="small muted">对所有待办文件逐个检索媒体信息；仅当检索结果唯一时自动确认入库，多候选或无结果仍保留在此页供人工处理。任务在独立后台队列执行，可离开此页。</div>
+      <div v-if="autoRunning || (autoStatus && autoStatus.state === 'Completed')" style="margin-top:10px">
+        <div class="small" style="display:flex;justify-content:space-between;margin-bottom:4px">
+          <span>{{ autoStage || '正在启动…' }}</span>
+          <span class="muted">{{ autoPercent }}%<template v-if="autoTotal"> · {{ autoProcessed }}/{{ autoTotal }}</template></span>
+        </div>
+        <div style="height:10px;border-radius:6px;background:var(--line);overflow:hidden">
+          <div :style="{ height:'100%', width:autoPercent + '%', background:'var(--accent)', transition:'width .3s' }"></div>
+        </div>
+        <div class="small muted" style="margin-top:4px">任务 ID：{{ autoTaskId }}<span v-if="autoStatus"> · 状态 {{ autoStatus.state }}</span></div>
+      </div>
       <div v-if="autoResult" class="kv small" style="margin-top:8px">
         <div class="k">处理结果</div><div>共 {{ autoResult.total }} 个：自动确认 {{ autoResult.autoConfirmed }} · 需人工 {{ autoResult.needManual }} · 失败 {{ autoResult.failed }}</div>
       </div>
@@ -132,7 +221,7 @@ onMounted(load)
         <div class="card-head"><h3>候选对照</h3><button v-if="currentFile" class="btn" @click="currentFile=null">关闭</button></div>
         <div v-if="!currentFile" class="empty">选择左侧文件，从 TMDB / AniDB 检索候选。</div>
         <template v-else>
-          <div class="toolbar"><input v-model="title" class="grow" type="text" placeholder="可输入片名覆盖解析结果" /><button class="btn primary" :disabled="loading" @click="search(currentFile)">{{ loading ? '检索中…' : '重新检索' }}</button></div>
+          <div class="toolbar"><input v-model="title" class="grow" type="text" placeholder="可输入片名覆盖解析结果（回车检索）" @keyup.enter="search(currentFile, true)" /><button class="btn primary" :disabled="loading" @click="search(currentFile, true)">{{ loading ? '检索中…' : '重新检索' }}</button></div>
           <div class="path small muted">{{ currentFile.path }}</div>
           <div v-if="!candidates.length && !loading" class="empty">无候选。请检查外部 API 凭据与网络连接。</div>
           <div v-for="(c,i) in candidatePaging.paged.value" :key="i" class="card" style="box-shadow:none;margin-top:12px">
@@ -152,6 +241,26 @@ onMounted(load)
           <Pager :total="candidatePaging.total.value" v-model:page="candidatePaging.page.value" v-model:page-size="candidatePaging.pageSize.value" />
         </template>
       </div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="card-head">
+        <h3>已确认文件 · 回退至待办</h3>
+        <button class="btn" :disabled="rollingBack || !store.can('match')" @click="rollbackConfirmed">
+          {{ rollingBack ? '回退中…' : `回退所选 (${confirmedSelected.size})` }}
+        </button>
+      </div>
+      <div class="small muted" style="margin-bottom:8px">勾选已确认（且未整理）的文件退回待办，清除匹配与作品关联后可重新检索。已整理文件请到「重整理预演」执行回退。</div>
+      <div v-if="!confirmed.length" class="empty">没有可回退的已确认文件。</div>
+      <table v-else><thead><tr>
+        <th style="width:34px"><input type="checkbox" :checked="allConfirmedSelected()" :indeterminate.prop="someConfirmedSelected() && !allConfirmedSelected()" @change="toggleAllConfirmed(($event.target as HTMLInputElement).checked)" /></th>
+        <th>ID</th><th>路径</th><th>命中片名</th><th>状态</th>
+      </tr></thead><tbody>
+        <tr v-for="f in confirmed" :key="f.id">
+          <td><input type="checkbox" :checked="confirmedSelected.has(f.id)" @change="toggleConfirmed(f.id, ($event.target as HTMLInputElement).checked)" /></td>
+          <td>{{ f.id }}</td><td class="path small">{{ f.path }}</td><td class="small">{{ f.hit_title || '—' }}</td>
+          <td><span class="tag ok">{{ f.match_state }}</span></td>
+        </tr>
+      </tbody></table>
     </div>
   </div>
 </template>
