@@ -47,7 +47,7 @@ async function logout() {
   <div v-if="route.meta.public" class="public-view"><router-view /></div>
   <div v-else class="shell">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark">▣</span><span>MediaLib<small>媒体文件管理工具</small></span></div>
+      <div class="brand"><img class="brand-mark" src="/bw.ico" alt="MediaLib" /><span>MediaLib<small>媒体文件管理工具</small></span></div>
       <nav>
         <div v-for="g in groups" :key="g.name" class="nav-group">
           <div class="nav-title">{{ g.name }}</div>

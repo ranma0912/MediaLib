@@ -13,7 +13,7 @@ export interface Progress {
 
 export const useAppStore = defineStore('app', {
   state: () => ({
-    user: { authenticated: false, user: '', role: 'R1', display: '' },
+    user: { authenticated: false, user: '', role: 'R1', display: '', mustChangePassword: false },
     ready: false,
     progress: {} as Record<string, Progress>,
     alerts: [] as string[],
@@ -48,18 +48,19 @@ export const useAppStore = defineStore('app', {
         }
       } finally { this.ready = true }
     },
-    async login(userName: string, password: string) {
-      const r: any = await api.post('/api/auth/login', { userName, password })
+    async login(userName: string, password: string, captcha: string) {
+      const r: any = await api.post('/api/auth/login', { userName, password, captcha })
       this.user = {
         authenticated: true,
         user: r?.user || r?.userName || userName,
         role: r?.role || 'R1',
-        display: r?.display || r?.userName || userName
+        display: r?.display || r?.userName || userName,
+        mustChangePassword: !!r?.mustChangePassword
       }
     },
     async logout() {
       await api.post('/api/auth/logout')
-      this.user = { authenticated: false, user: '', role: 'R1', display: '' }
+      this.user = { authenticated: false, user: '', role: 'R1', display: '', mustChangePassword: false }
     },
     pushProgress(p: Progress) {
       this.progress[p.taskId] = p

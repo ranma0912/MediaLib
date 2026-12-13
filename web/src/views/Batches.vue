@@ -35,7 +35,7 @@ onMounted(load)
             <td class="small">{{ b.created_at }}</td><td><button class="btn" @click="open(b.id)">详情</button></td>
           </tr>
         </tbody></table>
-        <Pager :total="batchesPaging.total.value" v-model:page="batchesPaging.page.value" v-model:page-size="batchesPaging.pageSize.value" />
+        <Pager :total="batchesPaging.total.value" v-model:page="batchesPaging.page.value" :page-size="30" />
       </div>
       <div class="card">
         <div v-if="!current" class="empty">选择批次查看详情、逐文件前值/后值与撤销。</div>
@@ -53,7 +53,7 @@ onMounted(load)
           <table style="margin-top:10px"><thead><tr><th>操作</th><th>前值</th><th>后值</th><th>校验</th></tr></thead><tbody>
             <tr v-for="i in itemsPaging.paged.value" :key="i.id"><td><span class="tag">{{ i.op_type }}</span></td><td class="path small">{{ i.source_path }}</td><td class="path small">{{ i.target_path }}</td><td class="small">{{ i.conflict_flag ? '冲突' : 'OK' }}</td></tr>
           </tbody></table>
-          <Pager :total="itemsPaging.total.value" v-model:page="itemsPaging.page.value" v-model:page-size="itemsPaging.pageSize.value" />
+          <Pager :total="itemsPaging.total.value" v-model:page="itemsPaging.page.value" :page-size="30" />
         </template>
       </div>
     </div>

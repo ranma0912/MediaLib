@@ -103,11 +103,43 @@ public static class Api
 
     private static void MapAuth(WebApplication app)
     {
-        app.MapPost("/api/auth/login", async (HttpContext ctx, AuthService auth) =>
+        app.MapGet("/api/auth/captcha", (HttpContext ctx, LoginSecurityService sec) =>
+        {
+            ctx.Response.Headers["Cache-Control"] = "no-store";
+            return Results.Text(sec.IssueCaptcha(ctx), "image/svg+xml");
+        }).AllowAnonymous();
+
+        app.MapPost("/api/auth/login", async (HttpContext ctx, AuthService auth, LoginSecurityService sec) =>
         {
             var b = await Body(ctx);
-            var user = await auth.VerifyAsync(S(b, "userName"), S(b, "password"));
-            if (user == null) throw new AppException("E-AUTH", "用户名或密码错误", 401);
+            var loginName = S(b, "userName");
+            var password = S(b, "password");
+            Dictionary<string, object> user;
+            try
+            {
+                // 闸门 1：按用户名限速（不区分 IP），每次尝试都计入，含验证码错误与不存在的用户。
+                await sec.CheckRateAsync(loginName);
+                // 闸门 2：验证码一次性校验。
+                sec.ValidateCaptcha(ctx, S(b, "captcha"));
+                // 闸门 3：账户锁定期内直接拒绝（即便密码正确）。
+                await sec.EnsureNotLockedAsync(loginName);
+
+                user = await auth.VerifyAsync(loginName, password);
+                if (user == null)
+                {
+                    // 仅真实用户的密码错误计入连续失败（用户不存在/验证码错误不计，避免被他人锁号）。
+                    if (await auth.ExistsAsync(loginName)) await sec.RecordPasswordFailureAsync(loginName);
+                    throw new AppException("E-AUTH", "用户名或密码错误", 401);
+                }
+            }
+            catch (AppException ex)
+            {
+                try { await auth.AuditAsync(ctx, "登录", loginName, "拒绝：" + ex.Message); }
+                catch (Exception auditEx) { app.Logger.LogWarning(auditEx, "登录拒绝审计写入失败"); }
+                throw;
+            }
+
+            await sec.ClearFailuresAsync((string)user["user_name"]);
             var claims = new List<Claim>
             {
                 new(ClaimTypes.Name, (string)user["user_name"]),
@@ -118,7 +150,15 @@ public static class Api
             await ctx.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity),
                 new AuthenticationProperties { IsPersistent = true, ExpiresUtc = DateTimeOffset.UtcNow.AddDays(7) });
             await auth.AuditAsync(ctx, "登录", (string)user["user_name"], "成功");
-            return Ok(new { authenticated = true, user = (string)user["user_name"], userName = (string)user["user_name"], role = (string)user["role"], display = user["display_name"] }, ctx);
+            return Ok(new
+            {
+                authenticated = true,
+                user = (string)user["user_name"],
+                userName = (string)user["user_name"],
+                role = (string)user["role"],
+                display = user["display_name"],
+                mustChangePassword = Convert.ToInt32(user["must_change_password"] ?? 0) == 1
+            }, ctx);
         }).AllowAnonymous();
 
         app.MapPost("/api/auth/change-password", async (HttpContext ctx, AuthService auth) =>
@@ -127,8 +167,29 @@ public static class Api
             var b = await Body(ctx);
             var name = ctx.User.Identity?.Name ?? "";
             var ok = await auth.ChangePasswordAsync(name, S(b, "oldPassword"), S(b, "newPassword"));
-            if (!ok) throw new AppException("E-AUTH", "原密码错误或新密码为空", 400);
+            if (!ok) throw new AppException("E-AUTH", "原密码错误，或新密码不满足强度要求（至少 12 位且不同于默认口令/用户名）", 400);
             await auth.AuditAsync(ctx, "修改密码", name, "成功");
+            return Ok(new { changed = true }, ctx);
+        });
+
+        // 首次登录专用改密：只返回一次性凭据文件路径，不向前端暴露任何口令内容
+        app.MapGet("/api/auth/initial-credential", (HttpContext ctx) => Ok(new
+        {
+            available = AuthService.HasInitialCredential(),
+            path = AuthService.InitialCredentialRelativePath
+        }, ctx)).AllowAnonymous();
+
+        app.MapPost("/api/auth/force-change-password", async (HttpContext ctx, AuthService auth) =>
+        {
+            ctx.Require("view");
+            var name = ctx.User.Identity?.Name ?? "";
+            var b = await Body(ctx);
+            var newPassword = S(b, "newPassword");
+            var invalid = AuthService.ValidatePassword(newPassword, name);
+            if (invalid != null) throw new AppException("E-AUTH", invalid, 400);
+            if (!await auth.ForceChangePasswordAsync(name, newPassword))
+                throw new AppException("E-AUTH", "当前状态不允许强制改密", 403);
+            await auth.AuditAsync(ctx, "首次改密", name, "成功");
             return Ok(new { changed = true }, ctx);
         });
 
@@ -138,12 +199,13 @@ public static class Api
             return Ok(new { loggedOut = true }, ctx);
         });
 
-        app.MapGet("/api/auth/status", (HttpContext ctx) => Ok(new
+        app.MapGet("/api/auth/status", async (HttpContext ctx, AuthService auth) => Ok(new
         {
             authenticated = ctx.User.Identity?.IsAuthenticated ?? false,
             user = ctx.User.Identity?.Name ?? "",
             role = ctx.User.Role(),
-            display = ctx.User.Display()
+            display = ctx.User.Display(),
+            mustChangePassword = await auth.NeedsPasswordChangeAsync(ctx.User.Identity?.Name)
         }, ctx)).AllowAnonymous();
 
         app.MapGet("/api/roles", async (HttpContext ctx, Db db) =>
@@ -378,6 +440,31 @@ public static class Api
             var skipped = await matches.SkipFilesAsync(ids, ctx.User.Identity.Name);
             return Ok(new { skipped, requested = ids.Count }, ctx);
         });
+        // 流程节点概览：各节点文件数（节点互斥，合计为全部文件）
+        app.MapGet("/api/flow/stages", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            var rows = await db.QueryAsync(@"SELECT flow_stage AS stage,COUNT(*) AS count FROM media_files GROUP BY flow_stage");
+            var counts = rows.ToDictionary(r => (string)r["stage"], r => Convert.ToInt64(r["count"]));
+            object C(string s) => counts.TryGetValue(s, out var v) ? v : 0L;
+            return Ok(new
+            {
+                stages = new[]
+                {
+                    new { key = FlowService.Pending, label = "匹配待办", count = C(FlowService.Pending) },
+                    new { key = FlowService.Confirmed, label = "已确认", count = C(FlowService.Confirmed) },
+                    new { key = FlowService.Planned, label = "预演中", count = C(FlowService.Planned) },
+                    new { key = FlowService.Organized, label = "已整理", count = C(FlowService.Organized) },
+                    new { key = FlowService.Skipped, label = "已跳过", count = C(FlowService.Skipped) }
+                }
+            }, ctx);
+        });
+        // 按节点列出文件（含命中片名/预演目标路径），供逐节点展示与逐级回退
+        app.MapGet("/api/flow/files", async (HttpContext ctx, FlowService flow) =>
+        {
+            ctx.Require("view");
+            return Ok(await flow.ListStageAsync(Q(ctx, "stage", FlowService.Pending), Qi(ctx, "page", 1), Qi(ctx, "size", 50)), ctx);
+        });
         // 已确认待回退文件列表（未整理），供匹配回退勾选
         app.MapGet("/api/matches/confirmed", async (HttpContext ctx, Db db) =>
         {
@@ -443,7 +530,16 @@ public static class Api
             await plans.ExcludeAsync(L(b, "planId"), B(b, "excluded", true));
             return Ok(new { updated = true }, ctx);
         });
-        // 按文件回退至匹配待办（跨环节）：撤销物理整理 + 撤销匹配确认，异步执行并抑制自触发扫描
+        // 逐级回退（Planned → Confirmed）：把预演节点文件退回已确认节点，清除其 Draft 预演条目，同步执行
+        app.MapPost("/api/plans/rollback-to-confirmed", async (HttpContext ctx, PlanService plans) =>
+        {
+            ctx.Require("organize");
+            var b = await Body(ctx);
+            var ids = Ls(b, "fileIds");
+            if (ids.Count == 0) throw new AppException("E-PATH", "fileIds 不能为空", 400);
+            return Ok(await plans.RollbackPlannedToConfirmedAsync(ids, ctx.User.Identity.Name), ctx);
+        });
+        // 逐级回退（Organized → Planned）：撤销物理整理、回退到预演节点，异步执行并抑制自触发扫描
         app.MapPost("/api/plans/rollback", async (HttpContext ctx, Db db, ReorganizeService reorganize, TaskQueue queue, WatchService watch) =>
         {
             ctx.Require("organize");
@@ -618,12 +714,26 @@ public static class Api
         {
             ctx.Require("config");
             var b = await Body(ctx);
-            var result = await m.RestoreAsync(S(b, "path"));
-            await auth.AuditAsync(ctx, "恢复", S(b, "path"), "成功");
-            return Ok(result, ctx);
+            var requested = S(b, "path");
+            try
+            {
+                var result = await m.RestoreAsync(requested);
+                await auth.AuditAsync(ctx, "恢复", requested, "成功");
+                return Ok(result, ctx);
+            }
+            catch (AppException ex)
+            {
+                // SEC-001：校验拒绝也留痕，便于发现对恢复接口的探测与滥用。
+                try { await auth.AuditAsync(ctx, "恢复", requested, "拒绝：" + ex.Message); }
+                catch (Exception auditEx) { app.Logger.LogWarning(auditEx, "恢复拒绝审计写入失败"); }
+                throw;
+            }
         });
         app.MapGet("/api/maintenance/migrations", (HttpContext ctx, Db db) =>
-            Ok(new { version = db.ScalarAsync("SELECT version FROM config_version WHERE id=1").GetAwaiter().GetResult(), applied = true }, ctx));
+        {
+            ctx.Require("config");
+            return Ok(new { version = db.ScalarAsync("SELECT version FROM config_version WHERE id=1").GetAwaiter().GetResult(), applied = true }, ctx);
+        });
 
         app.MapGet("/api/config", (HttpContext ctx, ConfigService cfg) =>
         {
@@ -641,8 +751,29 @@ public static class Api
                 if (parts.Length != 2) continue;
                 items.Add(new ConfigItem(parts[0], parts[1], p.Value.ToString()));
             }
+            // 写库前逐项校验：任一配置不合规则整批拒绝，避免脏数据静默生效。
+            var issues = ConfigValidator.ValidateAll(items);
+            if (issues.Count > 0)
+                throw new AppException("E-CONFIG",
+                    "配置未保存：" + string.Join("；", issues.Select(i => $"{i.Key} {i.Message}")), 422);
             var n = await cfg.UpdateAsync(items, ctx.User.Identity.Name);
             return Ok(new { updated = n, version = cfg.Current.Version }, ctx);
+        });
+
+        // 通用配置校验：前端保存前逐项调用，错误定位到具体 key。
+        app.MapPost("/api/config/validate", async (HttpContext ctx) =>
+        {
+            ctx.Require("config");
+            var b = await Body(ctx);
+            var items = new List<ConfigItem>();
+            foreach (var p in b.EnumerateObject())
+            {
+                var parts = p.Name.Split('.', 2);
+                if (parts.Length != 2) continue;
+                items.Add(new ConfigItem(parts[0], parts[1], p.Value.ToString()));
+            }
+            var issues = ConfigValidator.ValidateAll(items);
+            return Ok(new { valid = issues.Count == 0, issues }, ctx);
         });
         app.MapPost("/api/config/import", async (HttpContext ctx, ConfigService cfg) =>
         {

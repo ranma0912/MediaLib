@@ -56,7 +56,7 @@ onUnmounted(() => { if (timer !== undefined) { window.clearInterval(timer); time
           </tr>
         </tbody>
       </table>
-      <Pager :total="filePaging.total.value" v-model:page="filePaging.page.value" v-model:page-size="filePaging.pageSize.value" />
+      <Pager :total="filePaging.total.value" v-model:page="filePaging.page.value" :page-size="30" />
     </div>
     <div v-if="detail" class="card">
       <div class="card-head"><h3>文件详情 #{{ detail.id }}</h3><button class="btn" @click="detail=null">关闭</button></div>
@@ -71,7 +71,7 @@ onUnmounted(() => { if (timer !== undefined) { window.clearInterval(timer); time
       <table v-else><thead><tr><th>来源</th><th>外部 ID</th><th>片名</th><th>置信度</th><th>状态</th></tr></thead><tbody>
         <tr v-for="m in matchPaging.paged.value" :key="m.id"><td>{{ m.source }}</td><td>{{ m.external_id }}</td><td>{{ m.title || '—' }}</td><td>{{ m.confidence }}</td><td><span class="tag" :class="m.state === 'Selected' ? 'ok' : ''">{{ m.state }}</span></td></tr>
       </tbody></table>
-      <Pager :total="matchPaging.total.value" v-model:page="matchPaging.page.value" v-model:page-size="matchPaging.pageSize.value" />
+      <Pager :total="matchPaging.total.value" v-model:page="matchPaging.page.value" :page-size="30" />
     </div>
   </div>
 </template>

@@ -1,0 +1,72 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.13（逐节点回退·流程状态机·预演去重版）
+发布日期    : 2026-12-13
+交付包      : MediaLib-发布包-V1.0.13.zip / MediaLib-源码包-V1.0.13.zip
+对应说明    : docs/release-notes/V1.0.13.txt
+基线版本    : V1.0.12（本版合并 V1.0.12 打包后累积的全部未发布改动）
+
+一、新增
+- 文件级流程节点字段 flow_stage：作为文件所属节点的唯一真相源，值域 Pending / Confirmed / Planned /
+  Organized / Skipped，每个文件同一时刻只有一个值，从数据层保证“节点互斥”（同一文件不会同时出现在
+  多个流程节点列表）。新库在建表时包含该列及索引；旧库启动时幂等迁移，按现有 scan/match/organize 状态
+  与 Draft 预演记录自动回填（Organized / Planned / Confirmed / Skipped / 其余 Pending），无需手工改库。
+- 新增 FlowService：集中封装节点推进与回退的方向守卫。所有转换以 `UPDATE ... WHERE flow_stage=期望值`
+  配合受影响行数校验实现，保证只能逐级流转、跨级或并发重复操作会被拒绝，避免状态错乱。
+- 四节点逐级回退链（禁止跨级）：Organized → Planned（撤销物理整理、清整理标记，保留匹配关联）、
+  Planned → Confirmed（从 Draft 预演集合移除该文件）、Confirmed → Pending（撤销匹配记录与作品关联、
+  重建 FTS）。每个节点只提供退回上一级的操作，回退后该文件即从当前节点列表消失。
+- 新增流程节点视图接口：`GET /api/flow/stages` 返回各节点文件计数，`GET /api/flow/files?stage=`
+  按节点列出文件；`POST /api/plans/rollback-to-confirmed` 执行 Planned → Confirmed 逐级回退。
+- 前端按节点分区展示回退入口：匹配待办页只保留“已确认 → 待办”，重整理预演页分区提供
+  “已整理 → 预演”与“预演 → 已确认”，每个节点一个入口、只退一级，交互文案同步更新。
+
+二、修复
+- 对已确认入库文件批量生成预演时报 500（SQLite Error 19: UNIQUE constraint failed:
+  reorganize_plans.plan_set_id, reorganize_plans.target_path）：根因是多个源文件渲染出相同的目标路径
+  （如集数解析失败统一塌成 S01E00、同一集多字幕/多版本但模板无区分位）。原逻辑虽把重复目标标记为
+  冲突，却仍按真实路径写库，撞上唯一约束导致整批事务回滚、接口 500。修复为统一用 usedDbTargets 去重，
+  目标被占用时改用 `.重复冲突-<文件id>` 占位路径入库，并强制 conflict_flag=1、op_type=Skip，
+  冲突项不会被误确认或执行；返回给前端的仍是可读的真实目标路径。
+- 回退流程跨环节导致的状态一致性隐患：原“已整理”文件可一步退回“匹配待办”，跳过“预演/已确认”节点，
+  与逐节点驻留语义不一致。重塑为逐级回退后，每个节点只驻留当前状态，物理逆操作失败时节点不回退
+  （保持 Organized），确保节点标记忠实反映磁盘上的物理状态。
+
+三、变更
+- 回退语义由“跨环节一步到位”改为“逐级回退 + 节点互斥”：已整理文件需依次经 已整理 → 预演 →
+  已确认 → 待办 逐级退回，不能跨级；非法跨级调用会被守卫拒绝并给出原因。
+- `POST /api/plans/rollback` 语义由“已整理 → 匹配待办（跨环节）”改为“已整理 → 预演（逐级）”，
+  不再联动撤销匹配；匹配回退改由匹配页的“已确认 → 待办”独立完成。
+- 匹配确认、跳过入库、生成预演、整理执行等正向节点均同步维护 flow_stage，与既有 match_state /
+  organize_state 保持一致；计划列表查询改为只显示 Confirmed 节点文件。
+- 新增 V1.0.13 数据库迁移（加列 + 回填 + 索引），幂等执行，可安全重复启动。
+
+四、升级注意事项
+- 升级前必须先彻底停止旧服务/进程（确认任务管理器无 MediaLib 进程或 Windows 服务已停止），再解压覆盖，
+  否则 Windows 文件锁定会导致 DLL 未替换；app_data 目录请保留，不要删除。
+- 旧库首次启动会自动新增 flow_stage 列并按现状回填节点，无需手工改库；回填后如需按新语义逐节点回退，
+  请从当前节点开始逐级操作。回退入口位置有调整：已整理文件的回退现在在“重整理预演”页，且只退到“预演”。
+- 本版虽已消除批量预演的 500 崩溃，但集数解析失败、多字幕/多版本导致目标路径相同的文件仍会以
+  “重复冲突”形式标为 Skip 展示，需要用户补解析规则或调整命名模板来彻底区分，不会自动覆盖或误整理。
+- 回退操作会逆向物理整理（撤销 Copy/HardLink 目标、Move 回移源文件），执行前请确认目标文件未被外部
+  程序占用；如提示“快照缺失/目标不存在需人工核对”，请按提示检查文件位置。
+- 服务仍监听 http://0.0.0.0:5080（由 appsettings.json 的 Kestrel 配置决定），远程访问需放行 TCP 5080；
+  凭据配置与默认账号改密要求不变。服务仍支持以 Windows 服务方式启动（MEDIALIB_AS_SERVICE=true），
+  日志位于 app_data/logs/ 按自然日分割。
+
+五、验证记录
+- 后端 `dotnet build -c Release`：0 警告、0 错误（本机仓库为 SHA-256，构建加
+  `-p:EnableSourceControlManagerQueries=false -p:EnableSourceLink=false` 绕过 SourceLink 本地校验）；
+  前端 `npm run build`：构建通过，产物已同步到 src/MediaLib/wwwroot 与 Release/Debug 运行目录。
+- 数据库迁移验证（隔离实例 + 生产库副本）：flow_stage 列成功新增并回填，20 个 Organized 与
+  organize_state 完全一致，2637 Confirmed、590 Pending，各节点计数之和等于文件总数。
+- 逐级回退冒烟（隔离实例）：Confirmed → Planned（生成预演）、跨级回退被拒且状态不变、
+  Planned → Confirmed（草稿预演条目清除）、Confirmed → Pending（Selected 记录清除、match_state 同步）、
+  Pending → Confirmed（重新正向确认不受守卫误拦）全部通过。
+- 物理回退冒烟（隔离临时目录自造 Organized 场景）：Organized → Planned 后硬链接目标被删除、源文件保留、
+  匹配关联保留（Selected=1），节点与物理状态一致；对已 Planned 文件重复回退被拒，状态保持 Planned。
+- 预演去重验证（隔离实例）：原触发 500 的批量场景改用去重占位路径后返回 200，冲突项正常展示且 op_type=Skip。
+- 发布包验证：两个 zip 文件名、包内 VERSION.txt、本说明版本号一致；发布包采用
+  `dotnet publish -c Release --self-contained false`（portable），包内首项与历史包一致；
+  源码包排除 wwwroot/bin/obj/app_data/node_modules/dist；解压冒烟覆盖 health、首页、登录、
+  鉴权、静态资源、数据库初始化与新流程接口，全部通过。

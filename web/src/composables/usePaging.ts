@@ -1,7 +1,7 @@
 import { computed, ref, watch, type Ref } from 'vue'
 
 /** 本地分页：传入完整数组，返回当前页切片与分页器所需的绑定值。 */
-export function usePaging<T>(source: Ref<T[]>, initialSize = 20) {
+export function usePaging<T>(source: Ref<T[]>, initialSize = 30) {
   const page = ref(1)
   const pageSize = ref(initialSize)
   const total = computed(() => source.value?.length ?? 0)

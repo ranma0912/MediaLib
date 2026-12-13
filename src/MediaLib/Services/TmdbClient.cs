@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Threading;
 using MediaLib.Config;
 using MediaLib.Data;
 using MediaLib.Models;
@@ -10,20 +11,40 @@ namespace MediaLib.Services;
 /// <summary>FR-03：TMDB v3 检索、详情与剧集，Bearer 优先，缓存与退避。</summary>
 public sealed class TmdbClient
 {
+    // 进程级全局节流：TMDB 限制约 40 req/s（按 IP），本客户端保守默认 10 req/s，
+    // 由统一静态门控制约所有检索/详情请求，避免批量检索瞬时并发触发 429。
+    private static readonly SemaphoreSlim RateGate = new(1, 1);
+    private static DateTime _lastRequestUtc = DateTime.MinValue;
+
     private readonly HttpClient _http;
     private readonly ConfigService _cfg;
     private readonly Db _db;
 
     public TmdbClient(IHttpClientFactory factory, ConfigService cfg, Db db)
     {
-        _http = factory.CreateClient();
-        _http.BaseAddress = new Uri("https://api.themoviedb.org/3/");
+        // 具名客户端在 Program.cs 注册，按 tmdb.proxyUrl 走 HTTP/SOCKS5 代理；
         // 注意：HttpClient 一旦发出首个请求，Timeout 与 DefaultRequestHeaders 均不可再改。
-        // 因此凭据与超时都在每次请求时从最新配置快照读取，配置热重载不再触碰本实例属性。
+        // 凭据与单次超时都在每次请求时从最新配置快照读取，配置热重载不触碰本实例属性。
+        _http = factory.CreateClient("tmdb");
         _cfg = cfg; _db = db;
     }
 
     public bool Configured => !string.IsNullOrEmpty(_cfg.Current.TmdbToken) || !string.IsNullOrEmpty(_cfg.Current.TmdbKey);
+
+    /// <summary>按配置的每秒请求数节流；间隔下限随 rps 计算，留足余量避免 429。</summary>
+    private async Task ThrottleAsync(CancellationToken ct)
+    {
+        var rps = Math.Clamp(_cfg.Current.Int("tmdb.maxRequestsPerSecond", 10), 1, 40);
+        var interval = TimeSpan.FromMilliseconds(1000.0 / rps);
+        await RateGate.WaitAsync(ct);
+        try
+        {
+            var wait = interval - (DateTime.UtcNow - _lastRequestUtc);
+            if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
+            _lastRequestUtc = DateTime.UtcNow;
+        }
+        finally { RateGate.Release(); }
+    }
 
     private string AuthQuery(string url)
     {
@@ -35,15 +56,17 @@ public sealed class TmdbClient
     private async Task<JsonDocument> GetAsync(string url, CancellationToken ct)
     {
         if (!Configured) throw new AppException("E-AUTH", "尚未配置 TMDB 凭据", 422);
-        var retries = Math.Min(3, _cfg.Current.Int("tmdb.retryMax", 3));
+        var retries = Math.Clamp(_cfg.Current.Int("tmdb.retryMax", 2), 0, 5);
         for (var i = 0; i <= retries; i++)
         {
             try
             {
+                await ThrottleAsync(ct);
                 using var req = new HttpRequestMessage(HttpMethod.Get, AuthQuery(url));
                 var token = _cfg.Current.TmdbToken;
                 if (!string.IsNullOrEmpty(token)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                var timeoutMs = Math.Max(5000, _cfg.Current.Int("tmdb.timeoutMs", 15000));
+                // 下限 8000ms：代理握手 + TMDB 响应常需 1~3s，过短会误判超时导致大面积失败。
+                var timeoutMs = Math.Max(8000, _cfg.Current.Int("tmdb.timeoutMs", 12000));
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(timeoutMs));
                 var res = await _http.SendAsync(req, timeoutCts.Token);

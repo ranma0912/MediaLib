@@ -35,7 +35,7 @@ onMounted(load)
       <table v-else><thead><tr><th>来源</th><th>缓存键</th><th>获取时间</th><th>过期时间</th><th>命中</th><th></th></tr></thead><tbody>
         <tr v-for="c in cachesPaging.paged.value" :key="c.id"><td>{{ c.source }}</td><td class="path small">{{ c.cache_key }}</td><td class="small">{{ c.fetched_at }}</td><td class="small">{{ c.expires_at }}</td><td>{{ c.hit_count }}</td><td><button class="btn" @click="del(c.id)">清除</button></td></tr>
       </tbody></table>
-      <Pager :total="cachesPaging.total.value" v-model:page="cachesPaging.page.value" v-model:page-size="cachesPaging.pageSize.value" />
+      <Pager :total="cachesPaging.total.value" v-model:page="cachesPaging.page.value" :page-size="30" />
     </div>
   </div>
 </template>

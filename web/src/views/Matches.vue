@@ -20,6 +20,7 @@ const autoTotal = computed(() => liveProgress.value?.total ?? 0)
 const selected = ref<Set<number>>(new Set()), skipping = ref(false)
 // 已确认文件回退
 const confirmed = ref<any[]>([]), confirmedSelected = ref<Set<number>>(new Set()), rollingBack = ref(false)
+const confirmedPaging = usePaging(confirmed)
 
 function toggleSelected(id: number, checked: boolean) {
   const next = new Set(selected.value)
@@ -55,11 +56,11 @@ function toggleConfirmed(id: number, checked: boolean) {
 }
 function toggleAllConfirmed(checked: boolean) {
   const next = new Set(confirmedSelected.value)
-  for (const f of confirmed.value) { if (checked) next.add(f.id); else next.delete(f.id) }
+  for (const f of confirmedPaging.paged.value) { if (checked) next.add(f.id); else next.delete(f.id) }
   confirmedSelected.value = next
 }
-const allConfirmedSelected = () => confirmed.value.length > 0 && confirmed.value.every((f: any) => confirmedSelected.value.has(f.id))
-const someConfirmedSelected = () => confirmed.value.some((f: any) => confirmedSelected.value.has(f.id))
+const allConfirmedSelected = () => confirmedPaging.paged.value.length > 0 && confirmedPaging.paged.value.every((f: any) => confirmedSelected.value.has(f.id))
+const someConfirmedSelected = () => confirmedPaging.paged.value.some((f: any) => confirmedSelected.value.has(f.id))
 async function rollbackConfirmed() {
   const ids = [...confirmedSelected.value]
   if (!ids.length) return store.notify('请先选择要回退的已确认文件')
@@ -215,7 +216,7 @@ onUnmounted(stopAutoPoll)
             </td>
           </tr>
         </tbody></table>
-        <Pager :total="pendingPaging.total.value" v-model:page="pendingPaging.page.value" v-model:page-size="pendingPaging.pageSize.value" />
+        <Pager :total="pendingPaging.total.value" v-model:page="pendingPaging.page.value" :page-size="30" />
       </div>
       <div class="card">
         <div class="card-head"><h3>候选对照</h3><button v-if="currentFile" class="btn" @click="currentFile=null">关闭</button></div>
@@ -238,29 +239,30 @@ onUnmounted(stopAutoPoll)
               <button class="btn" @click="ignore(c)">忽略</button>
             </div>
           </div>
-          <Pager :total="candidatePaging.total.value" v-model:page="candidatePaging.page.value" v-model:page-size="candidatePaging.pageSize.value" />
+          <Pager :total="candidatePaging.total.value" v-model:page="candidatePaging.page.value" :page-size="30" />
         </template>
       </div>
     </div>
     <div class="card" style="margin-top:16px">
       <div class="card-head">
-        <h3>已确认文件 · 回退至待办</h3>
+        <h3>已确认节点 · 回退至待办</h3>
         <button class="btn" :disabled="rollingBack || !store.can('match')" @click="rollbackConfirmed">
           {{ rollingBack ? '回退中…' : `回退所选 (${confirmedSelected.size})` }}
         </button>
       </div>
-      <div class="small muted" style="margin-bottom:8px">勾选已确认（且未整理）的文件退回待办，清除匹配与作品关联后可重新检索。已整理文件请到「重整理预演」执行回退。</div>
+      <div class="small muted" style="margin-bottom:8px">流程按「待办 → 已确认 → 预演中 → 已整理」逐级推进、逐级回退，同一文件同时只在一个节点。此处将「已确认」节点的文件退回「待办」，清除匹配与作品关联后可重新检索。已预演/已整理文件请到「重整理预演」页逐级回退。</div>
       <div v-if="!confirmed.length" class="empty">没有可回退的已确认文件。</div>
       <table v-else><thead><tr>
-        <th style="width:34px"><input type="checkbox" :checked="allConfirmedSelected()" :indeterminate.prop="someConfirmedSelected() && !allConfirmedSelected()" @change="toggleAllConfirmed(($event.target as HTMLInputElement).checked)" /></th>
+        <th style="width:34px"><input type="checkbox" :checked="allConfirmedSelected()" :indeterminate.prop="someConfirmedSelected() && !allConfirmedSelected()" @change="toggleAllConfirmed(($event.target as HTMLInputElement).checked)" title="全选/取消本页" /></th>
         <th>ID</th><th>路径</th><th>命中片名</th><th>状态</th>
       </tr></thead><tbody>
-        <tr v-for="f in confirmed" :key="f.id">
+        <tr v-for="f in confirmedPaging.paged.value" :key="f.id">
           <td><input type="checkbox" :checked="confirmedSelected.has(f.id)" @change="toggleConfirmed(f.id, ($event.target as HTMLInputElement).checked)" /></td>
           <td>{{ f.id }}</td><td class="path small">{{ f.path }}</td><td class="small">{{ f.hit_title || '—' }}</td>
           <td><span class="tag ok">{{ f.match_state }}</span></td>
         </tr>
       </tbody></table>
+      <Pager :total="confirmedPaging.total.value" v-model:page="confirmedPaging.page.value" :page-size="30" />
     </div>
   </div>
 </template>

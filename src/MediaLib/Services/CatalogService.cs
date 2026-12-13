@@ -105,7 +105,8 @@ public sealed class CatalogService
         return result.Distinct().Take(200).ToList();
     }
 
-    public static string QueryTokens(string q) => string.Join(" OR ", Tokenize(q).Select(t => "\"" + t.Replace("\"", "\"\"") + "\""));
+    // 所有分词必须同时命中（AND），避免仅匹配到局部 bigram / 文件名 / 路径片段的无关结果混入。
+    public static string QueryTokens(string q) => string.Join(" AND ", Tokenize(q).Select(t => "\"" + t.Replace("\"", "\"\"") + "\""));
 
     public async Task RefreshFtsAsync(IEnumerable<long> mediaIds, bool rebuildAll = false)
     {

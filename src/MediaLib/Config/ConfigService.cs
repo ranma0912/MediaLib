@@ -20,6 +20,8 @@ public sealed class ConfigSnapshot
     public int Int(string key, int fallback) => int.TryParse(Str(key), out var v) ? v : fallback;
     public bool Bool(string key, bool fallback) => bool.TryParse(Str(key), out var v) ? v : fallback;
     public double Double(string key, double fallback) => double.TryParse(Str(key), out var v) ? v : fallback;
+    // 写库前已由 ConfigValidator 拦截非法 JSON（含全角引号）；此处 catch 仅作防御，
+    // 正常情况下不会触发。若因历史脏数据触发，交由消费端（如 ScanService）报告为空并拒绝危险操作。
     public List<string> List(string key) { try { return JsonSerializer.Deserialize<List<string>>(Str(key, "[]")) ?? new(); } catch { return new(); } }
     public T Json<T>(string key, T fallback = default) { try { var s = Str(key); return string.IsNullOrEmpty(s) ? fallback : JsonSerializer.Deserialize<T>(s); } catch { return fallback; } }
 
@@ -97,8 +99,10 @@ public sealed class ConfigService
         new ConfigItem("tmdb","credential","","Credential",false,true),
         new ConfigItem("tmdb","apiKey","","Credential",false,true),
         new ConfigItem("tmdb","useBearer","true","Bool"),
-        new ConfigItem("tmdb","timeoutMs","15000","Int"),
-        new ConfigItem("tmdb","retryMax","3","Int"),
+        new ConfigItem("tmdb","timeoutMs","12000","Int"),
+        new ConfigItem("tmdb","retryMax","2","Int"),
+        new ConfigItem("tmdb","proxyUrl","http://127.0.0.1:19090","String",true),
+        new ConfigItem("tmdb","maxRequestsPerSecond","10","Int"),
         new ConfigItem("anidb","client","medialib"),
         new ConfigItem("anidb","clientver","1"),
         new ConfigItem("anidb","udpCredential","","Credential",false,true),
@@ -152,6 +156,7 @@ public sealed class ConfigService
               d.Group, d.Key, d.Value, d.ValueType, d.RequiresRestart ? 1 : 0, Db.NowText());
         }
         await MigrateParseRulesAsync();
+        await MigrateNetworkDefaultsAsync();
         var applied = await ApplyPendingRestartAsync("system");
         await ReloadAsync("system");
         return applied;
@@ -196,6 +201,20 @@ public sealed class ConfigService
         }
         if (value == raw && type == "Lines") return;
         await _db.ExecuteAsync("UPDATE backend_config SET value=$p0,value_type='Lines' WHERE group_name='parse' AND key='rules'", value);
+    }
+
+    /// <summary>
+    /// 兼容升级：旧库保留着 V1.0.13 及以前的 TMDB 超时/重试出厂值（15s / 3 次）。
+    /// 仅当用户未改过、仍是旧默认值时才迁移到新默认值（12s / 2 次）；自定义值原样保留。
+    /// 注意：timeoutMs 的实际生效下限由 TmdbClient 兜底夹到 8000ms，避免误配过小导致代理延迟下频繁超时。
+    /// </summary>
+    private async Task MigrateNetworkDefaultsAsync()
+    {
+        var now = Db.NowText();
+        await _db.ExecuteAsync(@"UPDATE backend_config SET value='12000',updated_at=$p0
+            WHERE group_name='tmdb' AND key='timeoutMs' AND value='15000'", now);
+        await _db.ExecuteAsync(@"UPDATE backend_config SET value='2',updated_at=$p0
+            WHERE group_name='tmdb' AND key='retryMax' AND value='3'", now);
     }
 
     public async Task ReloadAsync(string updatedBy)

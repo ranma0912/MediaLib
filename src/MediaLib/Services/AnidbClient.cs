@@ -31,7 +31,11 @@ public sealed class AnidbClient
         await Gate.WaitAsync(ct);
         try
         {
-            var wait = TimeSpan.FromSeconds(2.0 / Math.Max(1, _cfg.Current.Int("anidb.maxPagesPer2s", 1))) - (DateTime.UtcNow - _lastRequest);
+            // 合规硬下限：AniDB HTTP/UDP API 要求单客户端每 2 秒不超过 1 次请求。
+            // 配置项仅允许在 1~3 间调节展示，但有效间隔不得低于 2 秒，避免误配触发封禁。
+            var pages = Math.Clamp(_cfg.Current.Int("anidb.maxPagesPer2s", 1), 1, 3);
+            var interval = TimeSpan.FromSeconds(Math.Max(2.0, 2.0 / pages));
+            var wait = interval - (DateTime.UtcNow - _lastRequest);
             if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
             _lastRequest = DateTime.UtcNow;
         }

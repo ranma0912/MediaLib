@@ -33,6 +33,9 @@ public sealed class PlanService
         var results = new List<object>();
         var conflicts = new List<object>();
         var seenTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // 数据库层唯一键为 (plan_set_id, target_path)：无论冲突原因（批次内重复/目标已存在），
+        // 同一批次内每条入库记录的 target_path 都必须唯一，否则整批 INSERT 触发 SQLite Error 19。
+        var usedDbTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var spaceNeeded = 0L;
 
         await using var conn = _db.Open();
@@ -42,6 +45,13 @@ public sealed class PlanService
             ct.ThrowIfCancellationRequested();
             var file = await _db.FirstCoreAsync(conn, tx, "SELECT * FROM media_files WHERE id=$p0", id);
             if (file == null) continue;
+            // 节点守卫：仅 Confirmed 节点可生成预演；已预演/已整理/待办须先逐级回退到 Confirmed
+            var fileStage = file["flow_stage"] as string ?? FlowService.Pending;
+            if (fileStage != FlowService.Confirmed)
+            {
+                conflicts.Add(new { mediaFileId = id, path = file["path"] as string ?? "", reason = $"当前节点 {fileStage}，仅已确认节点可生成预演" });
+                continue;
+            }
             var src = (string)file["path"];
             var work = await _db.FirstCoreAsync(conn, tx, @"SELECT w.* FROM match_records m JOIN works w ON w.id=m.work_id
                 WHERE m.media_file_id=$p0 AND m.state='Selected' LIMIT 1", id);
@@ -99,10 +109,30 @@ public sealed class PlanService
             catch (AppException e) { validation.Add(e.Message); conflicts.Add(new { mediaFileId = id, path = src, target = dst, reason = e.Message, errorClass = e.ErrorClass }); }
 
             var conflict = validation.Count > 0;
+            // 唯一键 (plan_set_id, target_path) 不允许同批次出现重复目标路径。冲突项仍要落库供前端
+            // 展示并人工排除，但若真实目标路径已被本批次占用，改用带文件 id 的占位路径入库，避免
+            // SQLite Error 19 导致整批 500。这类占位项必为 conflict，不会进入确认/执行环节。
+            var storedTarget = dst;
+            if (!usedDbTargets.Add(PathUtil.NormKey(dst)))
+            {
+                if (!conflict) // 正常项不应走到这里；保险起见仍标记冲突
+                {
+                    conflict = true;
+                    validation.Add("本批次目标路径重复");
+                    conflicts.Add(new { mediaFileId = id, path = src, target = dst, reason = "本批次目标路径重复", errorClass = "E-CONFLICT" });
+                }
+                var n = 1;
+                storedTarget = $"{dst}.重复冲突-{id}";
+                while (!usedDbTargets.Add(PathUtil.NormKey(storedTarget))) storedTarget = $"{dst}.重复冲突-{id}-{++n}";
+            }
             await _db.ExecuteCoreAsync(conn, tx, @"INSERT INTO reorganize_plans(plan_set_id,media_file_id,source_path,target_path,op_type,strategy,fallback_reason,validation,conflict_flag)
               VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8)",
-              planSetId, id, src, dst, conflict ? "Skip" : opType, defaultStrategy, string.Join("；", validation),
+              planSetId, id, src, storedTarget, conflict ? "Skip" : opType, defaultStrategy, string.Join("；", validation),
               Api.J(new { ok = !conflict, messages = validation, sameVolume = PathUtil.VolumeId(src) == PathUtil.VolumeId(dst) }), conflict ? 1 : 0);
+            // 节点推进：非冲突条目由 Confirmed → Planned（进入预演节点）。冲突条目留在 Confirmed 供修正后重试。
+            if (!conflict)
+                await _db.ExecuteCoreAsync(conn, tx,
+                    "UPDATE media_files SET flow_stage='Planned',updated_at=$p0 WHERE id=$p1 AND flow_stage='Confirmed'", now, id);
             results.Add(new { mediaFileId = id, sourcePath = src, targetPath = dst, opType = conflict ? "Skip" : opType, validation, conflict });
         }
         await _db.ExecuteCoreAsync(conn, tx, "UPDATE plan_sets SET item_count=$p0 WHERE id=$p1", results.Count, planSetId);
@@ -129,7 +159,7 @@ public sealed class PlanService
           FROM media_files f
           JOIN match_records m ON m.media_file_id=f.id AND m.state='Selected'
           JOIN works w ON w.id=m.work_id
-          WHERE f.match_state='Confirmed'
+          WHERE f.match_state='Confirmed' AND COALESCE(f.flow_stage,'Confirmed')='Confirmed'
           ORDER BY w.title,f.id");
         var items = new List<object>();
         foreach (var r in rows)
@@ -183,6 +213,51 @@ public sealed class PlanService
 
     public async Task ExcludeAsync(long planId, bool excluded) =>
         await _db.ExecuteAsync("UPDATE reorganize_plans SET excluded=$p0 WHERE id=$p1", excluded ? 1 : 0, planId);
+
+    /// <summary>
+    /// 逐级回退（Planned → Confirmed）：把处于预演节点的文件退回已确认节点。
+    /// 仅处理当前 flow_stage='Planned' 的文件：清除其在 Draft 预演集合中的计划条目，并复位节点。
+    /// 已进入执行批次（Organized）的文件不受理，须先走整理回退。
+    /// </summary>
+    public async Task<object> RollbackPlannedToConfirmedAsync(List<long> fileIds, string user)
+    {
+        if (fileIds == null || fileIds.Count == 0) return new { rolledBack = 0, skipped = 0, requested = 0 };
+        var distinct = fileIds.Distinct().ToList();
+        var now = Db.NowText();
+        var rolledBack = new List<long>();
+        var skipped = new List<object>();
+        await using var conn = _db.Open();
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+        try
+        {
+            foreach (var id in distinct)
+            {
+                var row = await _db.FirstCoreAsync(conn, tx, "SELECT flow_stage FROM media_files WHERE id=$p0", id);
+                if (row == null) { skipped.Add(new { fileId = id, reason = "文件不存在" }); continue; }
+                var stage = row["flow_stage"] as string ?? FlowService.Pending;
+                if (stage != FlowService.Planned)
+                {
+                    var hint = stage == FlowService.Organized ? "请先从已整理节点回退" :
+                               stage == FlowService.Confirmed ? "已在已确认节点" : $"当前节点 {stage}";
+                    skipped.Add(new { fileId = id, reason = $"{hint}，仅预演节点可回退至已确认" });
+                    continue;
+                }
+                // 删除该文件在 Draft 预演集合中的计划条目（尚未执行，故无物理副作用），并清空所属空集合标记
+                await _db.ExecuteCoreAsync(conn, tx,
+                    @"DELETE FROM reorganize_plans WHERE media_file_id=$p0 AND plan_set_id IN (SELECT id FROM plan_sets WHERE state='Draft')", id);
+                var n = await _db.ExecuteCoreAsync(conn, tx,
+                    "UPDATE media_files SET flow_stage='Confirmed',updated_at=$p0 WHERE id=$p1 AND flow_stage='Planned'", now, id);
+                if (n <= 0) { skipped.Add(new { fileId = id, reason = "节点已被并发改动，跳过" }); continue; }
+                rolledBack.Add(id);
+            }
+            await tx.CommitAsync();
+        }
+        catch { await tx.RollbackAsync(); throw; }
+        if (rolledBack.Count > 0)
+            await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'预演回退',$p1,'成功',$p2)",
+                user, string.Join(",", rolledBack), Db.NowText());
+        return new { rolledBack = rolledBack.Count, skipped = skipped.Count, requested = distinct.Count, skippedDetail = skipped };
+    }
 
     public static string Render(string template, Dictionary<string, string> vars)
     {

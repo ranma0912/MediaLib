@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "dgSpecHash": "A0fOSzl3EjI=",
+  "success": true,
+  "projectFilePath": "C:\\Users\\ranma\\WorkBuddy\\spaces\\2026_12_12_15-19-05\\MediaLib\\src\\MediaLib.Tray\\MediaLib.Tray.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\ranma\\.nuget\\packages\\system.serviceprocess.servicecontroller\\10.0.0\\system.serviceprocess.servicecontroller.10.0.0.nupkg.sha512"
+  ],
+  "logs": []
+}

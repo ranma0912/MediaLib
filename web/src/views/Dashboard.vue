@@ -33,7 +33,7 @@ onMounted(async () => {
             <table><thead><tr><th>扫描根</th><th>状态</th><th>最近事件</th></tr></thead><tbody>
               <tr v-for="v in watcherPaging.paged.value" :key="v.key"><td class="path">{{ v.key }}</td><td>{{ v.enabled ? '运行中' : (v.error || '已停用') }}</td><td>{{ v.at || '—' }}</td></tr>
             </tbody></table>
-            <Pager :total="watcherPaging.total.value" v-model:page="watcherPaging.page.value" v-model:page-size="watcherPaging.pageSize.value" />
+            <Pager :total="watcherPaging.total.value" v-model:page="watcherPaging.page.value" :page-size="30" />
           </template>
         </div>
         <div class="card">
@@ -43,7 +43,7 @@ onMounted(async () => {
             <table><thead><tr><th>时间</th><th>类别</th><th>消息</th></tr></thead><tbody>
               <tr v-for="a in alertPaging.paged.value" :key="a.id"><td class="small">{{ a.created_at }}</td><td><span class="tag err">{{ a.error_code || a.level }}</span></td><td class="small">{{ a.message }}</td></tr>
             </tbody></table>
-            <Pager :total="alertPaging.total.value" v-model:page="alertPaging.page.value" v-model:page-size="alertPaging.pageSize.value" />
+            <Pager :total="alertPaging.total.value" v-model:page="alertPaging.page.value" :page-size="30" />
           </template>
         </div>
       </div>

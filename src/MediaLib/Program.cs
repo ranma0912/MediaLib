@@ -1,3 +1,5 @@
+using System.Net;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using MediaLib;
 using MediaLib.Auth;
@@ -15,8 +17,11 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging.Console;
 
 var builder = WebApplication.CreateBuilder(args);
-if (Environment.GetEnvironmentVariable("MEDIALIB_AS_SERVICE") == "true")
+var runningAsService = Environment.GetEnvironmentVariable("MEDIALIB_AS_SERVICE") == "true";
+if (runningAsService)
     builder.Host.UseWindowsService();
+else
+    WindowsConsoleIcon.Apply(Path.Combine(AppContext.BaseDirectory, "Assets", "blue.ico"));
 
 // 运行日志：控制台维持原级别，另写入按自然日分割的 .log 文件（默认 Debug 级）。
 var logDirectory = AppPaths.Resolve(builder.Configuration["MediaLib:LogDirectory"] ?? "app_data/logs");
@@ -58,15 +63,37 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
 builder.Services.AddAuthorization();
 builder.Services.AddSignalR();
 builder.Services.AddHttpClient();
+// TMDB 走可配置的 HTTP 代理（生产机直连不通）。代理属于运行时配置，随配置快照读取；
+// 具名客户端复用 handler 池，避免逐请求新建。AniDB 仍用默认客户端直连（日志正常，无需代理）。
+builder.Services.AddHttpClient("tmdb", (sp, client) =>
+    {
+        client.BaseAddress = new Uri("https://api.themoviedb.org/3/");
+    })
+    .ConfigurePrimaryHttpMessageHandler(sp =>
+    {
+        var handler = new SocketsHttpHandler();
+        var proxyUrl = sp.GetRequiredService<ConfigService>().Current.Str("tmdb.proxyUrl");
+        if (Uri.TryCreate(proxyUrl, UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            handler.Proxy = new WebProxy(uri);
+            handler.UseProxy = true;
+        }
+        else handler.UseProxy = false; // 未配置或非法代理时显式直连，避免继承系统代理导致不可控
+        handler.ConnectTimeout = TimeSpan.FromSeconds(10); // 仅 TCP/TLS 建连阶段；整体超时仍由 TmdbClient 兜底
+        return handler;
+    });
 
 builder.Services.AddSingleton<Db>();
 builder.Services.AddSingleton<ConfigService>();
 builder.Services.AddSingleton<AuthService>();
+builder.Services.AddSingleton<LoginSecurityService>();
 builder.Services.AddSingleton<ParserService>();
 builder.Services.AddSingleton<ScanService>();
 builder.Services.AddSingleton<TmdbClient>();
 builder.Services.AddSingleton<AnidbClient>();
 builder.Services.AddSingleton<MatchService>();
+builder.Services.AddSingleton<FlowService>();
 builder.Services.AddSingleton<CatalogService>();
 builder.Services.AddSingleton<SearchService>();
 builder.Services.AddSingleton<PlanService>();
@@ -88,7 +115,10 @@ await db.InitAsync();
 var cfg = app.Services.GetRequiredService<ConfigService>();
 var appliedPendingConfigs = await cfg.InitializeAsync();
 if (appliedPendingConfigs > 0) app.Logger.LogInformation("启动后已确认 {Count} 项待重启配置生效", appliedPendingConfigs);
-await app.Services.GetRequiredService<AuthService>().InitializeAsync();
+var authBootstrap = app.Services.GetRequiredService<AuthService>();
+await authBootstrap.InitializeAsync();
+if (AuthService.HasInitialCredential())
+    app.Logger.LogInformation("已生成初始管理员凭据文件：{Path}（口令不写入日志，请在服务器本地查看）", AuthService.InitialCredentialRelativePath);
 
 // 兼容历史数据：旧版整理会把源文件路径改写为目标路径，启动时依据批次快照幂等恢复源路径，
 // 使文件清单始终反映源目录扫描结果（整理状态仅以 organize_state 标记）。
@@ -142,9 +172,38 @@ app.Use(async (ctx, next) =>
 app.UseAuthentication();
 app.UseAuthorization();
 
+// 首次登录强制改密：mark 未清除前，已认证会话只能调用改密/状态/登出相关 API。
+// 直接写响应而不抛 AppException：本中间件位于业务异常处理器之后，且属于请求级门禁。
+app.Use(async (ctx, next) =>
+{
+    var path = ctx.Request.Path.Value ?? string.Empty;
+    if (!path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) || ctx.User?.Identity?.IsAuthenticated != true)
+    {
+        await next();
+        return;
+    }
+    var allowed = path.StartsWith("/api/auth/change-password", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("/api/auth/force-change-password", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("/api/auth/status", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("/api/auth/logout", StringComparison.OrdinalIgnoreCase);
+    if (!allowed && await ctx.RequestServices.GetRequiredService<AuthService>().NeedsPasswordChangeAsync(ctx.User.Identity.Name))
+    {
+        ctx.Response.StatusCode = 403;
+        ctx.Response.ContentType = "application/json; charset=utf-8";
+        await ctx.Response.WriteAsJsonAsync(new
+        {
+            errorClass = "E-PASSWORD-REQUIRED",
+            message = "首次登录必须先修改管理员密码",
+            traceId = ctx.TraceIdentifier,
+            retryable = false
+        });
+        return;
+    }
+    await next();
+});
+
 app.MapHub<ProgressHub>("/hubs/progress");
 app.MapGet("/health/live", () => Results.Text("OK", "text/plain"));
-app.MapGet("/health/ready", async (MaintenanceService m) => Results.Json(await m.HealthAsync()));
 MediaLib.Endpoints.Api.MapAll(app);
 
 var webRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "wwwroot"));
@@ -164,3 +223,34 @@ if (Directory.Exists(webRoot))
 
 app.Logger.LogInformation("MediaLib 已启动，监听 {Urls}", string.Join(", ", builder.WebHost.GetSetting("urls") ?? "默认端口"));
 await app.RunAsync();
+
+/// <summary>
+/// 直接运行时把当前控制台窗口图标设为 blue.ico。dotnet run 与 start.bat 共用同一入口，
+/// 服务模式不调用，避免 Session 0 中产生无意义的 UI 操作。
+/// </summary>
+internal static class WindowsConsoleIcon
+{
+    private const uint ImageIcon = 1;
+    private const uint LoadFromFile = 0x00000010;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetConsoleIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadImage(IntPtr hInst, string name, uint type, int cx, int cy, uint load);
+
+    public static void Apply(string iconPath)
+    {
+        if (!OperatingSystem.IsWindows() || !File.Exists(iconPath)) return;
+        try
+        {
+            // 源图标含 32/48/64/128 四档，控制台标题栏最接近 32x32。
+            var handle = LoadImage(IntPtr.Zero, iconPath, ImageIcon, 32, 32, LoadFromFile);
+            if (handle != IntPtr.Zero) SetConsoleIcon(handle);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // 极少数裁剪版系统可能没有该导出，忽略即可，不影响业务启动。
+        }
+    }
+}

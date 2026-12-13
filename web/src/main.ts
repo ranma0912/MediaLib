@@ -13,5 +13,5 @@ app.mount('#app')
 
 const store = useAppStore()
 store.init().then(() => {
-  if (store.user.authenticated) startProgressHub()
+  if (store.user.authenticated && !store.user.mustChangePassword) startProgressHub()
 })
