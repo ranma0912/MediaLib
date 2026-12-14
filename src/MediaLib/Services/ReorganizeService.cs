@@ -60,7 +60,7 @@ public sealed class ReorganizeService
                     Db.NowText(), item.MediaFileId);
                 await _catalog.RefreshFtsAsync(new[] { item.MediaFileId });
                 ok++;
-                results.Add(new { item.PlanId, status = "Success", before = item.Before, after = item.After, opType = item.OpType });
+                results.Add(new { item.PlanId, item.MediaFileId, status = "Success", before = item.Before, after = item.After, opType = item.OpType });
             }
             catch (Exception ex)
             {

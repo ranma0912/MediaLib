@@ -7,7 +7,8 @@ const routes = [
   { path: '/', name: 'dashboard', component: () => import('../views/Dashboard.vue'), meta: { title: 'P-01 概览仪表盘', permission: 'view' } },
   { path: '/search', name: 'search', component: () => import('../views/Search.vue'), meta: { title: 'P-02 媒体文件检索', permission: 'view' } },
   { path: '/files', name: 'files', component: () => import('../views/Files.vue'), meta: { title: 'P-03/P-05 文件详情与清单', permission: 'view' } },
-  { path: '/works', name: 'works', component: () => import('../views/Works.vue'), meta: { title: 'P-04 作品档案', permission: 'view' } },
+  // 作品档案已合并进媒体检索：旧 /works 链接重定向到检索页，行点击弹出档案详情。
+  { path: '/works', redirect: '/search' },
   { path: '/matches', name: 'matches', component: () => import('../views/Matches.vue'), meta: { title: 'P-06 匹配待办', permission: 'match' } },
   { path: '/plans', name: 'plans', component: () => import('../views/Plans.vue'), meta: { title: 'P-08 重整理预演', permission: 'view' } },
   { path: '/batches', name: 'batches', component: () => import('../views/Batches.vue'), meta: { title: 'P-09 执行与操作批次', permission: 'view' } },

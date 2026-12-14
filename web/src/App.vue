@@ -13,8 +13,7 @@ const groups = [
   { name: '概览', items: [{ path: '/', label: '仪表盘', icon: '◫' }] },
   { name: '查询', items: [
     { path: '/search', label: '媒体检索', icon: '⌕' },
-    { path: '/files', label: '文件清单', icon: '▤' },
-    { path: '/works', label: '作品档案', icon: '▦' }
+    { path: '/files', label: '文件清单', icon: '▤' }
   ] },
   { name: '匹配与整理', items: [
     { path: '/matches', label: '匹配待办', icon: '◎', permission: 'match' },
@@ -57,7 +56,7 @@ async function logout() {
           </router-link>
         </div>
       </nav>
-      <div class="sidebar-foot">V1.0 · B/S 收缩版<br />只读媒体内容 · 不播放</div>
+      <div class="sidebar-foot">{{ store.appInfo.version || '版本未知' }} · B/S 收缩版<br />只读媒体内容 · 不播放</div>
     </aside>
     <div class="main">
       <header class="topbar">

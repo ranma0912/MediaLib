@@ -139,7 +139,7 @@ async function pollAutoStatus() {
         try {
           const res = typeof s.result === 'string' ? JSON.parse(s.result) : s.result
           autoResult.value = res
-          store.notify(`自动处理完成：唯一候选自动确认 ${res.autoConfirmed} 个，需人工 ${res.needManual} 个${res.failed ? '，失败 ' + res.failed + ' 个' : ''}`)
+          store.notify(`自动处理完成：已自动整理落盘 ${res.organized || 0} 个，需人工 ${res.needManual} 个${res.planConflicts ? '，整理冲突 ' + res.planConflicts + ' 个' : ''}${res.organizeFailed ? '，整理失败 ' + res.organizeFailed + ' 个' : ''}${res.failed ? '，检索失败 ' + res.failed + ' 个' : ''}`)
         } catch { /* result 解析失败时保留原始进度展示 */ }
       } else if (s.state === 'Canceling') {
         store.notify('自动处理已取消')
@@ -169,12 +169,12 @@ onUnmounted(stopAutoPoll)
         <h3>自动处理</h3>
         <div class="toolbar" style="gap:6px">
           <button class="btn" v-if="autoRunning" @click="cancelAuto">取消</button>
-          <button class="btn primary" :disabled="autoRunning || !store.can('match') || !pending.length" @click="autoProcess">
-            {{ autoRunning ? '后台处理中…' : '自动检索并确认全部待办' }}
+          <button class="btn primary" :disabled="autoRunning || !store.can('match') || !store.can('organize') || !pending.length" @click="autoProcess">
+            {{ autoRunning ? '后台处理中…' : '自动检索确认并整理落盘全部待办' }}
           </button>
         </div>
       </div>
-      <div class="small muted">对所有待办文件逐个检索媒体信息；仅当检索结果唯一时自动确认入库，多候选或无结果仍保留在此页供人工处理。任务在独立后台队列执行，可离开此页。</div>
+      <div class="small muted">对所有待办文件逐个检索媒体信息；仅当检索结果唯一时自动确认入库，并立即按作品类型自动完成预演与整理落盘，无需再次确认。多候选或无结果仍保留在此页供人工处理，整理冲突/失败的文件留在原节点（已确认/预演中）供人工处理。只有物理落盘成功的记录才进入「已整理」列表。需要 match 与 organize 双权限；任务在独立后台队列执行，可离开此页。</div>
       <div v-if="autoRunning || (autoStatus && autoStatus.state === 'Completed')" style="margin-top:10px">
         <div class="small" style="display:flex;justify-content:space-between;margin-bottom:4px">
           <span>{{ autoStage || '正在启动…' }}</span>
@@ -186,7 +186,7 @@ onUnmounted(stopAutoPoll)
         <div class="small muted" style="margin-top:4px">任务 ID：{{ autoTaskId }}<span v-if="autoStatus"> · 状态 {{ autoStatus.state }}</span></div>
       </div>
       <div v-if="autoResult" class="kv small" style="margin-top:8px">
-        <div class="k">处理结果</div><div>共 {{ autoResult.total }} 个：自动确认 {{ autoResult.autoConfirmed }} · 需人工 {{ autoResult.needManual }} · 失败 {{ autoResult.failed }}</div>
+        <div class="k">处理结果</div><div>共 {{ autoResult.total }} 个：自动确认 {{ autoResult.autoConfirmed }} · 已整理落盘 {{ autoResult.organized || 0 }} · 需人工 {{ autoResult.needManual }} · 整理冲突 {{ autoResult.planConflicts || 0 }} · 整理失败 {{ autoResult.organizeFailed || 0 }} · 检索失败 {{ autoResult.failed }}</div>
       </div>
     </div>
     <div class="grid c2">

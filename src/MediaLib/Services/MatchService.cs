@@ -90,6 +90,8 @@ public sealed class MatchService
             (SELECT 1 FROM match_records m WHERE m.media_file_id=media_files.id AND m.state='Conflict')
             ORDER BY id LIMIT 5000");
         var details = new List<object>();
+        // 本轮自动确认成功的 fileId + 作品类型：供 AutoMatchQueue 按类型分组选命名模板并批量自动整理落盘。
+        var confirmed = new List<object>();
         int autoConfirmed = 0, needManual = 0, failed = 0;
         var total = files.Count;
         var processed = 0;
@@ -109,6 +111,10 @@ public sealed class MatchService
                     {
                         await ConfirmAsync(recId, null, user);
                         autoConfirmed++;
+                        // 取该作品的媒体类别：movie 用 template.movie，其余（tv/anime）用 template.series
+                        var wt = await _db.ScalarAsync(@"SELECT w.type FROM works w
+                            JOIN match_records m ON m.work_id=w.id WHERE m.media_file_id=$p0 AND m.state='Selected' LIMIT 1", fileId);
+                        confirmed.Add(new { fileId, workType = wt?.ToString() ?? "tv" });
                         details.Add(new { fileId, result = "autoConfirmed", candidateCount = 1 });
                     }
                     else
@@ -140,6 +146,7 @@ public sealed class MatchService
             autoConfirmed,
             needManual,
             failed,
+            confirmed,
             details
         };
     }

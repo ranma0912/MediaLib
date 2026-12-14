@@ -136,12 +136,12 @@ public sealed class ScanService
         var hash = hashEnabled ? ComputeHash(file) : null;
         var volume = PathUtil.VolumeId(file);
         await _db.ExecuteCoreAsync(conn, tx, @"INSERT INTO media_files
-          (path,path_norm,size,mtime_utc,volume_id,volume_fs,container,ext,hash,scan_state,match_state,organize_state,created_at,updated_at)
-          VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,'Indexed','Pending','None',$p9,$p9)
+          (path,path_norm,size,mtime_utc,volume_id,volume_fs,container,ext,hash,scan_state,match_state,organize_state,created_at,updated_at,scanned_at)
+          VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,'Indexed','Pending','None',$p9,$p9,$p9)
           ON CONFLICT(path_norm) DO UPDATE SET
           path=excluded.path,size=excluded.size,mtime_utc=excluded.mtime_utc,volume_id=excluded.volume_id,
           volume_fs=excluded.volume_fs,container=excluded.container,hash=COALESCE(excluded.hash,media_files.hash),
-          scan_state='Indexed',updated_at=excluded.updated_at",
+          scan_state='Indexed',updated_at=excluded.updated_at,scanned_at=excluded.scanned_at",
           file, norm, size, mtime, volume, PathUtil.VolumeFs(file), FileSystemOps.DetectContainer(file),
           PathUtil.Ext(file), hash, Db.NowText());
     }

@@ -85,6 +85,24 @@ public sealed class Db
             idx.CommandText = "CREATE INDEX IF NOT EXISTS ix_media_flow_stage ON media_files(flow_stage);";
             await idx.ExecuteNonQueryAsync();
         }
+        // 扫描完成时间：旧库补 scanned_at 列并用 updated_at 回填历史近似值（新库已由 Schema.Sql 建出）
+        using (var info = c.CreateCommand())
+        {
+            info.CommandText = "PRAGMA table_info(media_files)";
+            using var reader = await info.ExecuteReaderAsync();
+            var exists = false;
+            while (await reader.ReadAsync())
+                if (string.Equals(reader["name"] as string, "scanned_at", StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+            if (!exists)
+            {
+                using var alter = c.CreateCommand();
+                alter.CommandText = "ALTER TABLE media_files ADD COLUMN scanned_at TEXT";
+                await alter.ExecuteNonQueryAsync();
+                using var backfill = c.CreateCommand();
+                backfill.CommandText = "UPDATE media_files SET scanned_at=updated_at WHERE scanned_at IS NULL";
+                await backfill.ExecuteNonQueryAsync();
+            }
+        }
         // 安全加固：旧库补口令状态列（新库已由 Schema.Sql 建出）
         foreach (var column in new[] { "must_change_password", "initial_credential_issued" })
         {
@@ -232,7 +250,8 @@ CREATE TABLE IF NOT EXISTS media_files (
  organize_state TEXT NOT NULL DEFAULT 'None',
  flow_stage TEXT NOT NULL DEFAULT 'Pending',
  created_at TEXT NOT NULL,
- updated_at TEXT NOT NULL
+ updated_at TEXT NOT NULL,
+ scanned_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_media_volume ON media_files(volume_id, organize_state);
 CREATE INDEX IF NOT EXISTS ix_media_match ON media_files(match_state);
@@ -296,6 +315,7 @@ CREATE TABLE IF NOT EXISTS match_records (
  UNIQUE(media_file_id, source, external_id)
 );
 CREATE INDEX IF NOT EXISTS ix_match_state ON match_records(state);
+CREATE INDEX IF NOT EXISTS ix_match_records_media_file_state ON match_records(media_file_id, state);
 CREATE TABLE IF NOT EXISTS plan_sets (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  trigger TEXT NOT NULL DEFAULT 'manual',

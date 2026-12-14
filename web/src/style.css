@@ -50,6 +50,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; box-shadow: var(--shadow); }
 .stat .label { color: var(--muted); font-size: 12px; }
 .stat .value { font-size: 26px; font-weight: 700; margin-top: 6px; }
+.resource-grid { margin-top: 4px; }
+.resource-stat .value { font-size: 22px; }
+.resource-stat .small { margin-top: 4px; }
+.metric-bar { height: 6px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin-top: 10px; }
+.metric-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .3s ease; }
+.metric-bar.warn i { background: #f59e0b; }
+.metric-bar.danger i { background: #ef4444; }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 9px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 th { color: var(--muted); font-weight: 600; font-size: 12px; background: #fafbfc; }
@@ -115,6 +122,8 @@ mark { background: #fde68a; padding: 0 2px; }
 .pager-size select { padding: 5px 8px; min-width: auto; }
 .pager-nav { display: flex; gap: 6px; align-items: center; }
 .pager-nav .btn { padding: 5px 10px; }
+/* 后端运行日志：点击行展开的异常堆栈/续行 */
+.log-detail { margin: 0; padding: 8px 10px; border-radius: 6px; background: #f8fafc; font-family: Consolas, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all; color: var(--text); }
 .modal-mask { position: fixed; inset: 0; background: rgba(15,23,42,.45); display: flex; align-items: center; justify-content: center; z-index: 1000; }
 .modal-box { background: #fff; border-radius: 10px; padding: 20px 22px; width: min(420px, 92vw); box-shadow: 0 16px 48px rgba(15,23,42,.25); }
 /* 配置输入合规校验：不合规输入框标红 + 下方红字原因 */
