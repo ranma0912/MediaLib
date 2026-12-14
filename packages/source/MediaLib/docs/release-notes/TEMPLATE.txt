@@ -30,3 +30,4 @@ MediaLib 版本发布说明
 4. 说明文件随发布包与源码包分发，包内路径 docs/release-notes/Vx.y.z.txt。
 5. zip 文件名必须带版本号：MediaLib-发布包-Vx.y.z.zip / MediaLib-源码包-Vx.y.z.zip。
 6. 五节必填；无内容写“无”，不要留空。
+7. 端口约定：发布包与正式部署默认 5080（appsettings.json 的 Kestrel:Endpoints:Http:Url）；发布前调试、隔离冒烟、诊断复现统一用 8050，通过命令行参数 --Kestrel:Endpoints:Http:Url=http://127.0.0.1:8050 覆盖，不改包内配置。历史说明中的 5097/5099 等为当时实测记录，保留不改。

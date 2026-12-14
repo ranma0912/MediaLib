@@ -65,4 +65,13 @@ public interface ITaskContext
 
 public sealed record ProgressMessage(string TaskId, string Type, int Percent, string Stage, int Processed, int Total, string State);
 
+/// <summary>自动整理编排的结果：仅物理落盘成功的记录计入 OrganizedFiles。</summary>
+public sealed class AutoOrganizeReport
+{
+    public int Organized { get; set; }
+    public int OrganizeFailed { get; set; }
+    public int PlanConflicts { get; set; }
+    public List<object> OrganizedFiles { get; set; } = new();
+}
+
 public sealed record WatchRawEvent(string Root, string Path, string OldPath, string Type, DateTime At);

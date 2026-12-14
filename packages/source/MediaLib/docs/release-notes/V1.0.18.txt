@@ -1,0 +1,46 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.18（资源监控·检索提速·全自动整理·日志与版本展示版）
+发布日期    : 2026-12-14
+交付包      : MediaLib-发布包-V1.0.18.zip / MediaLib-源码包-V1.0.18.zip
+对应说明    : docs/release-notes/V1.0.18.txt
+基线版本    : V1.0.17（本版合并 V1.0.17 打包后累积的全部未发布改动）
+
+一、新增
+- 仪表盘「服务资源监控」板块：新增服务进程内存、CPU 占用率、进程级磁盘 IO（读/写字节与读写次数）、app_data 所在磁盘容量（总量/可用/使用率）四项指标卡片，CPU 与磁盘容量带进度条；后端新增单例 ResourceMonitor（src/MediaLib/Infrastructure/ResourceMonitor.cs）统一采样，Windows 用 GetProcessIoCounters、Linux 读 /proc/self/io；前端每 3 秒自动刷新。
+- 后端运行日志查看：新增 RuntimeLogService（src/MediaLib/Infrastructure/RuntimeLogService.cs）解析 app_data/logs/medialib-yyyyMMdd.log 文本日志（时间戳/级别/分类/消息，异常堆栈作为续行归属上一条），跨日志文件按时间倒序分页；新增 GET /api/logs/runtime（需 view 权限，支持 level 级别筛选与 q 关键字搜索，含异常详情）。日志中心新增「后端运行日志」页签，可按级别筛选、关键字搜索、展开异常堆栈。
+- 版本号动态展示：新增 VersionService（src/MediaLib/Infrastructure/VersionService.cs）以部署目录 VERSION.txt 为唯一版本源，读取版本号/版本名/构建日期/版本说明路径（说明路径做白名单校验，无文件时回退“开发构建/未打包”）。GET /api/about 增加 version/edition/buildDate/releaseNote/releaseNoteUrl 字段；新增 GET /api/about/release-note（需 view 权限）返回说明正文。侧栏底部版本与「关于」页均改为展示实际部署版本（版本名、构建日期、版本说明链接），不再硬编码。
+- 匹配待办「自动检索并确认」升级为全自动落盘：MatchService.AutoProcessAsync 带出本轮自动确认文件及其作品类型；AutoMatchQueue 在检索确认后调用新增的 OrganizeConfirmedAsync，按作品类型分组（movie→template.movie，其余→template.series）批量生成预演→抑制自触发扫描→建批次→串行落盘，无需人工再次确认。进度分两段上报（检索确认 0~60%、整理落盘 60~100%）。结果新增“已整理落盘 organized / 整理冲突 planConflicts / 整理失败 organizeFailed”统计，organizedFiles 仅收录物理落盘成功的记录——只有这些进入「已整理」列表。批次快照与撤销机制原样保留，自动整理文件仍可整批撤销或逐级回退。
+
+二、修复
+- 媒体检索首屏等待 15~30 秒：根因是 SQLite 优化器误用 ix_match_state(state) 单列索引，导致约 2664×2664 次逐行比较。新增复合索引 A1：CREATE INDEX ix_match_records_media_file_state ON match_records(media_file_id, state)（Db.cs，新旧库幂等），首屏由约 14.4s 降至 0.03~0.06s。
+- 文件清单首屏慢：除受检索慢连坐外，原前端一次性拉取全部 3247 行再本地解析/分页。GET /api/files 改为服务端分页与搜索（每页固定 30 行，q 对 path LIKE 并转义 % _ \，仅解析当前页），首屏约 3ms。
+- 侧栏版本号长期显示硬编码 V1.0、与实际部署版本不符；「关于」页缺少版本信息：改为从 VERSION.txt 下发的实际版本动态展示（见“新增”VersionService）。
+
+三、变更
+- 新增 GET /api/works/{id:long}（需 view 权限，不存在返回 404 E-WORK）：原独立「作品档案」页并入「媒体检索」，点击检索列表记录弹出浮动详情框（WorkDetailDialog.vue，Teleport 实现）展示作品信息、剧集本地分页、演员/角色、match 权限编辑保存；侧边栏移除「作品档案」入口，/works 重定向到 /search，删除 Works.vue。
+- GET /api/files 返回结构由数组改为 { items, total, page, size }；文件清单新增「扫描完成时间」列，精确到秒，取新增的 media_files.scanned_at（新库由 Schema 建列，旧库幂等补列并用 updated_at 回填历史近似值；ScanService 的 UpsertCoreAsync 写入，其他状态流转不改该列）。
+- GET /api/logs（任务日志）由一次性拉取 10 万条本地分页改为服务端分页：接受 page/size，返回 { items, total, page, size }，按 created_at DESC, id DESC 倒序，默认 30 条；日志中心两个页签均 30 条/页、首页即最近 30 条，并新增「自动刷新（60 秒）」开关（离开页面清理定时器）。
+- POST /api/matches/auto 权限由单一 match 收紧为 match + organize 双权限（物理落盘能力不对仅具 match 的账号下放）；前端按钮增加双权限禁用判定，结果展示改为已整理/冲突/需人工/失败分段统计。
+- 数据库变更（均为旧库幂等迁移，新库建表即含）：media_files 新增 scanned_at TEXT 列；新增索引 ix_match_records_media_file_state。无配置项增减。
+- 6 个部署脚本继续取自 deploy/ 母版（含托盘适配），无改动；运行依赖不变：.NET 10 ASP.NET Core Runtime（主服务）+ .NET 10 Windows Desktop Runtime（托盘），默认监听 http://0.0.0.0:5080。
+
+四、升级注意事项
+- 升级前必须先彻底停止旧服务/进程（确认任务管理器无 MediaLib.exe 或 Windows 服务已停止），再解压覆盖；否则 Windows 文件锁定会导致 MediaLib.dll 未替换、仍运行旧代码。app_data 目录（数据库/密钥/日志/凭据文件/初始口令文件）请保留，不要删除。
+- 旧库首次启动会自动为 media_files 补 scanned_at 列（用 updated_at 回填近似扫描时间）并创建 A1 复合索引，无需手工改库；回填值为历史近似，精确扫描时间自本版起随新扫描写入。
+- 自动检索并确认现在会直接完成文件整理落盘（物理移动/复制/硬链接），不再需要到「预演」页二次确认；请确认目标根（strategy.targetRoot）、命名模板（template.movie / template.series）与整理策略（strategy.default）配置正确后再使用。触发该操作需同时具备 match 与 organize 权限。
+- 自动整理失败的文件不会被丢弃：多候选留在「待办」、预演冲突留在「已确认」、落盘失败留在「预演中」，均由人工在原节点继续处理；已整理列表仅含物理落盘成功的文件。自动整理批次支持整批撤销与逐级回退（已整理→预演→已确认→待办），不可跨级。
+- 侧栏与「关于」页现在显示实际部署目录 VERSION.txt 的版本；若某目录缺少该文件会显示“开发构建/未打包”，请以随包分发的 VERSION.txt 为准并核对一致性。查看版本说明需 view 权限。
+- 存量账号若仍是历史默认口令，升级后首登仍需到 /change-password 改密；新库随机口令文件与登录限速/验证码行为不变。TMDB 代理 tmdb.proxyUrl 默认 http://127.0.0.1:19090，地址变更需重启服务；各列表每页固定 30 行不可配置。
+- 如从其他机器访问，需在目标机防火墙/安全组放行 TCP 5080 入站。运行日志位于 app_data/logs/，按自然日分割；请关注磁盘占用并按需清理过期 .log。
+
+五、验证记录
+- 构建：后端 dotnet publish -c Release --self-contained false（portable，不带 -r）0 警告 0 错误；托盘 dotnet publish -c Release 0 警告 0 错误；前端 npm run build 通过（22 个 dist 文件）。主 DLL SHA256=994c29040e98eba87f8a2c6693516e1d2352a6c073a7d522f02333e694bfd423。
+- 检索提速：生产库副本上以执行计划核对，加 A1 复合索引前后首屏由约 14.4s 降至 0.032~0.058s。
+- 文件清单：生产库副本 SQL 约 11ms，改服务端分页后首页约 3ms；q 搜索对 path LIKE 并转义通配符验证通过。
+- 全自动落盘（8050 隔离，生产库副本 + 目标根指向隔离目录，绕开 TMDB 网络）：Copy 策略下 movie 与 tv 各 1 个自动确认文件按不同模板落盘成功，flow_stage=Organized、批次 Done、目标文件真实存在、源文件未动，进度 60%→100% 分段正确，organizedFiles 返回完整记录；HardLink 跨卷失败场景条目标为冲突、文件留「已确认」不落盘，确认“失败留原节点”生效。
+- 运行日志与任务日志分页（8050 隔离，生产日志副本）：运行日志 35 条测试数据首页 30/次页 5，页内与跨页均时间倒序，ERR 筛选命中且堆栈正确附到详情，堆栈关键字搜索命中；任务日志 41 条首页 30/次页 11、created_at 倒序、级别筛选正常；匿名访问 GET /api/logs/runtime 返回 401。
+- 版本展示（8050 隔离三轮）：放生产 VERSION.txt 时 /api/about 返回 V1.0.16/2026-12-13、登录后 release-note 200 且匿名 401；换 V1.0.17 标记时同步切换为 V1.0.17/配置合规校验·扫描根保护版；无 VERSION.txt 时回退“开发构建/未打包”。前端构建产物中旧硬编码 V1.0 · B/S 收缩版已消失。
+- 静态资源同步：dist 已同步到源码 wwwroot 与 bin 的 Release/Debug 三处 wwwroot，四处 index.html MD5 一致；发布包 wwwroot 从干净 dist 重建为 66 文件（22 原始 + 22 .br + 22 .gz），gz 解压与源一致，无历史 hash chunk 残留。
+- 隔离冒烟服务均已停止、8050 端口释放；生产 D:\MediaLib 未触碰。
+- 发布包验证：两个 zip 文件名、包内 VERSION.txt、本说明版本号一致；发布包采用 portable publish，主程序与托盘程序均发布，包根目录带 MediaLibTray.exe；6 个脚本与 deploy/ 母版 MD5 一致；源码包带 deploy/ 子目录且排除 wwwroot/bin/obj/app_data/node_modules/dist。

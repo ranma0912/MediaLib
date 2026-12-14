@@ -33,6 +33,18 @@ cd .. && cp -r web/dist/. src/MediaLib/wwwroot/
 cd web && npm run dev
 ```
 
+### 端口约定
+
+- **打包发布 / 正式部署**：默认监听 `http://0.0.0.0:5080`，由 `src/MediaLib/appsettings.json` 的 `Kestrel:Endpoints:Http:Url` 决定；发布包内配置保持该值，不改为测试端口。
+- **发布前调试 / 隔离冒烟 / 诊断复现**：统一使用 `8050`，通过启动参数覆盖，不改包内配置：
+
+  ```bash
+  "$USERPROFILE/.dotnet/dotnet" MediaLib.dll --Kestrel:Endpoints:Http:Url=http://127.0.0.1:8050
+  ```
+
+  避免与在用生产实例的 5080 冲突；不再临时挑选 5097、5099 等端口，测试结束确认 8050 已释放。
+- 前端 Vite 独立开发模式（5173/5180）代理目标仍按 `web/vite.config.ts` 指向本机后端；若与发布前 8050 实例联调，按需临时调整代理目标。
+
 首次启动自动建库、种子化全部配置项与管理员账号：
 
 - 初始登录：首次启动自动生成随机管理员密码（角色 R4），口令写入应用目录下 `app_data/initial-admin-credential.txt`；登录页只提示该文件路径、不显示口令，首次登录后必须修改密码。未改密前若凭据文件丢失，重启服务会自动轮换口令并重建该文件。
@@ -99,9 +111,9 @@ cd web && npm run dev
 
 仅在用户明确要求打包时才递增版本、生成对应版本的发布说明并重打 zip；日常改动不自动升版本。索引见 `docs/release-notes/README.md`：
 
-- 当前版本：`docs/release-notes/V1.0.17.txt`
-- 历史版本：`docs/release-notes/V1.0.0.txt`、`docs/release-notes/V1.0.3.txt`、`docs/release-notes/V1.0.4.txt`、`docs/release-notes/V1.0.5.txt`、`docs/release-notes/V1.0.6.txt`、`docs/release-notes/V1.0.7.txt`、`docs/release-notes/V1.0.8.txt`、`docs/release-notes/V1.0.9.txt`、`docs/release-notes/V1.0.10.txt`、`docs/release-notes/V1.0.11.txt`、`docs/release-notes/V1.0.12.txt`、`docs/release-notes/V1.0.13.txt`、`docs/release-notes/V1.0.14.txt`、`docs/release-notes/V1.0.15.txt`、`docs/release-notes/V1.0.16.txt`
+- 当前版本：`docs/release-notes/V1.0.18.txt`
+- 历史版本：`docs/release-notes/V1.0.0.txt`、`docs/release-notes/V1.0.3.txt`、`docs/release-notes/V1.0.4.txt`、`docs/release-notes/V1.0.5.txt`、`docs/release-notes/V1.0.6.txt`、`docs/release-notes/V1.0.7.txt`、`docs/release-notes/V1.0.8.txt`、`docs/release-notes/V1.0.9.txt`、`docs/release-notes/V1.0.10.txt`、`docs/release-notes/V1.0.11.txt`、`docs/release-notes/V1.0.12.txt`、`docs/release-notes/V1.0.13.txt`、`docs/release-notes/V1.0.14.txt`、`docs/release-notes/V1.0.15.txt`、`docs/release-notes/V1.0.16.txt`、`docs/release-notes/V1.0.17.txt`
 - 编写模板：`docs/release-notes/TEMPLATE.txt`
 
 规则：一个版本一个文本，文件名与 `VERSION.txt` 中的版本号严格一致；说明随发布包与源码包一起分发，旧版本说明不覆盖不删除。
-交付 zip 文件名同样带版本号，如 `MediaLib-发布包-V1.0.17.zip`、`MediaLib-源码包-V1.0.17.zip`。
+交付 zip 文件名同样带版本号，如 `MediaLib-发布包-V1.0.18.zip`、`MediaLib-源码包-V1.0.18.zip`。

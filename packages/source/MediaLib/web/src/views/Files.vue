@@ -1,18 +1,42 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { api } from '../api/client'
 import { useAppStore } from '../stores/app'
 import Pager from '../components/Pager.vue'
 import { usePaging } from '../composables/usePaging'
 
 const store = useAppStore()
+const PAGE_SIZE = 30
 const files = ref<any[]>([]), detail = ref<any>(null), matches = ref<any[]>([]), loading = ref(false)
-const filePaging = usePaging(files), matchPaging = usePaging(matches)
+const fileTotal = ref(0), filePage = ref(1), keyword = ref('')
+const matchPaging = usePaging(matches)
 const REFRESH_MS = 3 * 60 * 1000
-let timer: number | undefined
+let timer: number | undefined, searchTimer: number | undefined
 async function load() {
   loading.value = true
-  try { files.value = await api.get('/api/files?size=100000') } catch (e) { store.error(e) } finally { loading.value = false }
+  try {
+    const q = encodeURIComponent(keyword.value.trim())
+    const r = await api.get<any>(`/api/files?page=${filePage.value}&size=${PAGE_SIZE}${q ? '&q=' + q : ''}`)
+    files.value = r.items || []
+    fileTotal.value = r.total || 0
+  } catch (e) { store.error(e) } finally { loading.value = false }
+}
+function onSearch() {
+  window.clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(() => {
+    if (filePage.value === 1) load()  // 页码未变时 watch 不触发，主动加载；否则由 watch 加载
+    else filePage.value = 1
+  }, 300)
+}
+// 翻页由 Pager 改 filePage 驱动，重新向服务端取当前页
+watch(filePage, () => { load() })
+// 扫描完成时间为 UTC ISO8601，按本地时区显示到秒。
+function scanTime(v: any) {
+  if (!v) return '—'
+  const d = new Date(v)
+  if (isNaN(d.getTime())) return '—'
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 async function scan(incremental: boolean) {
   // 全量扫描：先清除所有当前扫描结果，再从源目录重新扫描并生成扫描记录
@@ -34,7 +58,10 @@ function episodeLabel(f: any) {
   return e == null ? '—' : `第 ${e} 集`
 }
 onMounted(() => { load(); timer = window.setInterval(load, REFRESH_MS) })
-onUnmounted(() => { if (timer !== undefined) { window.clearInterval(timer); timer = undefined } })
+onUnmounted(() => {
+  if (timer !== undefined) { window.clearInterval(timer); timer = undefined }
+  if (searchTimer !== undefined) { window.clearTimeout(searchTimer); searchTimer = undefined }
+})
 </script>
 <template>
   <div>
@@ -44,19 +71,21 @@ onUnmounted(() => { if (timer !== undefined) { window.clearInterval(timer); time
         <button class="btn primary" v-if="store.can('organize')" @click="scan(true)">增量扫描</button>
         <button class="btn" v-if="store.can('organize')" @click="scan(false)">全量扫描</button>
         <button class="btn" @click="load">刷新列表</button>
-        <span class="small muted">本列表仅显示源目录扫描结果，路径与各属性均为源文件信息；是否整理仅以「整理」状态标记。每 3 分钟自动刷新；扫描根与排除规则在「系统设置 → 扫描根」中配置。</span>
+        <input type="text" v-model="keyword" @input="onSearch" placeholder="搜索源文件路径或文件名" style="min-width:240px" />
+        <span class="small muted">本列表仅显示源目录扫描结果，路径与各属性均为源文件信息；是否整理仅以「整理」状态标记。每 3 分钟自动刷新；扫描根与排除规则在「系统设置 → 扫描根」中配置。扫描完成时间为本地时间，精确到秒。</span>
       </div>
       <div v-if="!files.length" class="empty">尚未扫描到文件。配置扫描根后执行扫描。</div>
       <table v-else>
-        <thead><tr><th>ID</th><th>源文件路径</th><th>片名（文件名）</th><th>剧集数</th><th>容器</th><th>大小</th><th>扫描 / 匹配 / 整理</th></tr></thead>
+        <thead><tr><th>ID</th><th>源文件路径</th><th>片名（文件名）</th><th>剧集数</th><th>容器</th><th>大小</th><th>扫描完成时间</th><th>扫描 / 匹配 / 整理</th></tr></thead>
         <tbody>
-          <tr v-for="f in filePaging.paged.value" :key="f.id" style="cursor:pointer" @click="open(f)">
+          <tr v-for="f in files" :key="f.id" style="cursor:pointer" @click="open(f)">
             <td>{{ f.id }}</td><td class="path small">{{ f.path }}</td><td class="small">{{ f.parsed_title || '—' }}</td><td class="small">{{ episodeLabel(f) }}</td><td>{{ f.ext }}</td><td class="small">{{ fm(f.size || 0) }}</td>
+            <td class="small">{{ scanTime(f.scanned_at) }}</td>
             <td class="small"><span class="tag">{{ f.scan_state }}</span><span class="tag" :class="f.match_state === 'Confirmed' ? 'ok' : 'warn'">{{ f.match_state }}</span><span class="tag" :class="f.organize_state === 'Organized' ? 'ok' : ''">{{ f.organize_state }}</span></td>
           </tr>
         </tbody>
       </table>
-      <Pager :total="filePaging.total.value" v-model:page="filePaging.page.value" :page-size="30" />
+      <Pager :total="fileTotal" v-model:page="filePage" :page-size="PAGE_SIZE" />
     </div>
     <div v-if="detail" class="card">
       <div class="card-head"><h3>文件详情 #{{ detail.id }}</h3><button class="btn" @click="detail=null">关闭</button></div>

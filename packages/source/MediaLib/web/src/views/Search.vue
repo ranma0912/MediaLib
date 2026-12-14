@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue'
 import { api } from '../api/client'
 import { useAppStore } from '../stores/app'
 import Pager from '../components/Pager.vue'
+import WorkDetailDialog from '../components/WorkDetailDialog.vue'
 
 const store = useAppStore()
 const q = ref(''), actor = ref(''), type = ref(''), year = ref(''), container = ref(''), status = ref('')
@@ -27,10 +28,14 @@ async function exportResult() {
   } catch (e) { store.error(e) }
 }
 const statusLabel: Record<string, string> = { Organized: '已整理', Confirmed: '已确认', Pending: '待匹配', Unknown: '未知' }
+
+// 点击检索结果行弹出作品档案详情；未匹配作品的行传入文件信息，给出提示而非空白弹窗。
+const dialog = ref<{ workId: number, row: any } | null>(null)
+function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, row: r } }
 </script>
 <template>
   <div>
-    <h2 style="margin-top:0">媒体文件检索 <span class="small muted">FTS5 · 每部剧集/电影一行</span></h2>
+    <h2 style="margin-top:0">媒体检索 / 作品档案 <span class="small muted">FTS5 · 每部剧集/电影一行 · 点击列表行查看档案详情</span></h2>
     <div class="card">
       <div class="toolbar">
         <input v-model="q" class="grow" type="text" placeholder="输入片名、剧情片段、角色名或主演名（支持单字 / 两字 / 中英混合）" @keyup.enter="resetSearch" />
@@ -49,7 +54,7 @@ const statusLabel: Record<string, string> = { Organized: '已整理', Confirmed:
       <table v-else>
         <thead><tr><th>片名</th><th>命中片名</th><th>发行日期</th><th>简介</th><th>主演</th><th>角色</th><th>状态</th></tr></thead>
         <tbody>
-          <tr v-for="r in data.items" :key="r.key">
+          <tr v-for="r in data.items" :key="r.key" @click="openDetail(r)" style="cursor:pointer" title="点击查看作品档案详情">
             <td>{{ r.parsedTitle }}</td>
             <td><div v-html="r.hitTitle || '—'"></div></td>
             <td class="small">{{ r.releaseDate || '—' }}</td>
@@ -62,5 +67,6 @@ const statusLabel: Record<string, string> = { Organized: '已整理', Confirmed:
       </table>
       <Pager :total="data.total" v-model:page="page" :page-size="30" @update:page="search" />
     </div>
+    <WorkDetailDialog v-if="dialog" :work-id="dialog.workId" :file-row="dialog.row" @close="dialog = null" />
   </div>
 </template>

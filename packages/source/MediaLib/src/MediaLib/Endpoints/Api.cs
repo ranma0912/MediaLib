@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using MediaLib.Auth;
 using MediaLib.Config;
@@ -238,7 +239,7 @@ public static class Api
 
     private static void MapQuery(WebApplication app)
     {
-        app.MapGet("/api/dashboard", async (HttpContext ctx, MaintenanceService maintenance, WatchService watch, TaskQueue queue, Db db) =>
+        app.MapGet("/api/dashboard", async (HttpContext ctx, MaintenanceService maintenance, WatchService watch, TaskQueue queue, Db db, ResourceMonitor resources) =>
         {
             ctx.Require("view");
             var health = await maintenance.HealthAsync();
@@ -248,6 +249,7 @@ public static class Api
                 watchers = watch.Health(),
                 activeTasks = await queue.CountActiveAsync(),
                 recentAlerts = await db.QueryAsync("SELECT * FROM task_logs WHERE level IN ('Error','Critical') ORDER BY created_at DESC LIMIT 10"),
+                resources = resources.Sample(),
                 compliance = new
                 {
                     statement = "本产品使用 TMDB API，但未经 TMDB 认可或认证。",
@@ -287,10 +289,22 @@ public static class Api
         app.MapGet("/api/files", async (HttpContext ctx, Db db, ParserService parser) =>
         {
             ctx.Require("view");
-            var root = Q(ctx, "root"); var state = Q(ctx, "state");
-            var rows = await db.QueryAsync(@"SELECT * FROM media_files
-              WHERE ($p0='' OR path LIKE $p0 || '%') AND ($p1='' OR scan_state=$p1)
-              ORDER BY id DESC LIMIT $p2 OFFSET $p3", root, state, Qi(ctx, "size", 50), (Qi(ctx, "page", 1) - 1) * Qi(ctx, "size", 50));
+            var root = Q(ctx, "root"); var state = Q(ctx, "state"); var q = Q(ctx, "q").Trim();
+            var page = Math.Max(1, Qi(ctx, "page", 1));
+            var size = Math.Clamp(Qi(ctx, "size", 30), 1, 100000);
+            // 服务端分页：先按条件统计总数，再只对当前页行做文件名解析，避免全表解析与大 JSON 传输。
+            // q 同时覆盖源文件路径与文件名（文件名是路径末段）；LIKE 通配符转义，避免用户输入被当成模式。
+            static string Like(string s) => "%" + s.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+            var args = new List<object>();
+            var where = new StringBuilder(" WHERE 1=1 ");
+            void Add(string clause, object value) { where.Append(" AND ").Append(clause.Replace("$p", "$p" + args.Count)); args.Add(value); }
+            if (!string.IsNullOrEmpty(root)) Add("path LIKE $p ESCAPE '\\'", root.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%");
+            if (!string.IsNullOrEmpty(state)) Add("scan_state=$p", state);
+            if (!string.IsNullOrEmpty(q)) Add("path LIKE $p ESCAPE '\\'", Like(q));
+            var total = await db.CountAsync("SELECT COUNT(*) FROM media_files" + where, args.ToArray());
+            var listArgs = new List<object>(args) { size, (page - 1) * size };
+            var rows = await db.QueryAsync(@"SELECT * FROM media_files" + where +
+              " ORDER BY id DESC LIMIT $p" + args.Count + " OFFSET $p" + (args.Count + 1), listArgs.ToArray());
             var data = rows.Select(f =>
             {
                 var p = parser.Parse((string)f["path"]);
@@ -303,7 +317,7 @@ public static class Api
                 };
                 return d;
             }).ToList();
-            return Ok(data, ctx);
+            return Ok(new { items = data, total, page, size }, ctx);
         });
         app.MapGet("/api/files/{id:long}", async (long id, HttpContext ctx, Db db) =>
         {
@@ -322,6 +336,14 @@ public static class Api
         {
             ctx.Require("view");
             return Ok(await db.QueryAsync("SELECT * FROM works ORDER BY id DESC LIMIT $p0", Qi(ctx, "size", 50)), ctx);
+        });
+        // 单作品档案详情：供媒体检索列表点击后弹出的详情框加载完整字段。
+        app.MapGet("/api/works/{id:long}", async (long id, HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            var rows = await db.QueryAsync("SELECT * FROM works WHERE id=$p0", id);
+            if (rows.Count == 0) throw new AppException("E-WORK", "作品档案不存在", 404);
+            return Ok(rows[0], ctx);
         });
         app.MapGet("/api/works/{id:long}/episodes", async (long id, HttpContext ctx, Db db) =>
         {
@@ -396,7 +418,10 @@ public static class Api
         });
         app.MapPost("/api/matches/auto", async (HttpContext ctx, AutoMatchQueue auto) =>
         {
+            // 全自动链路会在确认后直接物理落盘（建预演+建批次+执行整理），因此需要 match + organize 双权限，
+            // 避免把物理整理能力下放给仅有匹配权限的账号。
             ctx.Require("match");
+            ctx.Require("organize");
             // 入队到专用后台队列独立执行，HTTP 立即返回 taskId；进度经 SignalR 推送，可用 /api/matches/auto/status 轮询。
             var (taskId, created) = await auto.EnqueueAsync(ctx.User.Identity.Name);
             return Ok(new { taskId, created }, ctx);
@@ -682,11 +707,29 @@ public static class Api
             return Ok(new { taskId }, ctx);
         });
 
+        // 任务日志：服务端分页，按日志时间倒序；第一页即最近 size 条，避免一次性拉取全表。
         app.MapGet("/api/logs", async (HttpContext ctx, Db db) =>
         {
             ctx.Require("view");
-            return Ok(await db.QueryAsync(@"SELECT * FROM task_logs WHERE ($p0='' OR level=$p0) AND ($p1='' OR error_code=$p1)
-              ORDER BY id DESC LIMIT $p2", Q(ctx, "level"), Q(ctx, "errorCode"), Qi(ctx, "size", 100)), ctx);
+            var level = Q(ctx, "level");
+            var errorCode = Q(ctx, "errorCode");
+            var page = Math.Max(1, Qi(ctx, "page", 1));
+            var size = Math.Clamp(Qi(ctx, "size", 30), 1, 200);
+            const string where = " WHERE ($p0='' OR level=$p0) AND ($p1='' OR error_code=$p1)";
+            var total = await db.CountAsync("SELECT COUNT(*) FROM task_logs" + where, level, errorCode);
+            var rows = await db.QueryAsync("SELECT * FROM task_logs" + where +
+              " ORDER BY created_at DESC, id DESC LIMIT $p2 OFFSET $p3",
+              level, errorCode, size, (page - 1) * size);
+            return Ok(new { items = rows, total, page, size }, ctx);
+        });
+        // 后端运行日志：读取按日分割的 .log 文本文件，跨文件按时间倒序分页。
+        app.MapGet("/api/logs/runtime", async (HttpContext ctx, RuntimeLogService runtime) =>
+        {
+            ctx.Require("view");
+            var page = Math.Max(1, Qi(ctx, "page", 1));
+            var size = Math.Clamp(Qi(ctx, "size", 30), 1, 200);
+            var r = await runtime.QueryAsync(page, size, Q(ctx, "level"), Q(ctx, "q"));
+            return Ok(new { items = r.Items, total = r.Total, page, size }, ctx);
         });
         app.MapGet("/api/logs/export", async (HttpContext ctx, Db db) =>
         {
@@ -830,12 +873,25 @@ public static class Api
             }, ctx);
         });
 
-        app.MapGet("/api/about", (HttpContext ctx) => Ok(new
+        app.MapGet("/api/about", (HttpContext ctx, VersionService versions) => Ok(new
         {
             product = "MediaLib 媒体文件管理工具",
             statement = "本产品使用 TMDB API，但未经 TMDB 认可或认证。",
             logoLink = "https://www.themoviedb.org",
-            rules = new[] { "不播放媒体文件", "不改写媒体文件内容与容器内元数据", "无本地客户端或代理" }
+            rules = new[] { "不播放媒体文件", "不改写媒体文件内容与容器内元数据", "无本地客户端或代理" },
+            version = versions.Info.Version,
+            edition = versions.Info.Edition,
+            buildDate = versions.Info.BuildDate,
+            releaseNote = versions.Info.ReleaseNote,
+            releaseNoteUrl = string.IsNullOrEmpty(versions.Info.ReleaseNote) ? "" : "/api/about/release-note"
         }, ctx)).AllowAnonymous();
+        // 版本说明正文：仅读取 VERSION.txt 中登记的 docs/release-notes/*.txt，路径在 VersionService 内校验。
+        app.MapGet("/api/about/release-note", (HttpContext ctx, VersionService versions) =>
+        {
+            ctx.Require("view");
+            var text = versions.ReadReleaseNote();
+            if (text is null) throw new AppException("E-FILE", "版本说明文件不存在", 404);
+            return Results.Text(text, "text/plain", Encoding.UTF8);
+        });
     }
 }

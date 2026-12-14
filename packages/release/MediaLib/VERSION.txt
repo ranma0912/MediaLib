@@ -1,12 +1,22 @@
 MediaLib 发布包版本标记
 ========================
-版本      : V1.0.17 (配置合规校验·扫描根保护版)
-构建日期  : 2026-12-13
+版本      : V1.0.18 (资源监控·检索提速·全自动整理·日志与版本展示版)
+构建日期  : 2026-12-14
 目标框架  : .NET 10 ASP.NET Core Runtime (框架依赖部署)
-版本说明  : docs/release-notes/V1.0.17.txt（历史版本见同目录）
-包文件名  : MediaLib-发布包-V1.0.17.zip / MediaLib-源码包-V1.0.17.zip
+版本说明  : docs/release-notes/V1.0.18.txt（历史版本见同目录）
+包文件名  : MediaLib-发布包-V1.0.18.zip / MediaLib-源码包-V1.0.18.zip
 
 本版新增/修复:
+  V1.0.18: 仪表盘新增服务资源监控(内存/CPU 占用/进程磁盘 IO/app_data 所在盘容量，3 秒刷新，
+           ResourceMonitor)；新增复合索引 ix_match_records_media_file_state(索引 A1)修复检索首屏慢，
+           14.4s→0.03~0.06s；GET /api/files 改服务端分页+path 搜索，新增 scanned_at 扫描完成时间(精确到秒，
+           旧库幂等补列并用 updated_at 回填)；作品档案并入媒体检索，点击列表弹浮动详情框 WorkDetailDialog
+           (GET /api/works/{id})；匹配待办「自动检索并确认」升级为全自动整理落盘，按作品类型分组批量预演→
+           建批次→串行落盘，仅落盘成功记录进已整理，进度 60%~100% 分段，端点改 match+organize 双权限；
+           日志中心新增「后端运行日志」(GET /api/logs/runtime，需 view，级别筛选+q 搜索+堆栈展开)、
+           任务日志改服务端分页(30 条/页)，两页签均 60 秒自动刷新开关；新增 VersionService 以 VERSION.txt
+           为唯一版本源，/api/about 下发 version/edition/buildDate/releaseNote，新增 /api/about/release-note，
+           侧栏与关于页显示实际部署版本；数据库变更 media_files.scanned_at 列+索引 A1(均旧库幂等)，无配置项增减
   V1.0.17: 新增统一配置校验器 ConfigValidator 与 POST /api/config/validate(需 config 权限)，
            按 ValueType/key 校验 Json/Int/Bool/枚举/Lines，拦截中文全角引号、非法 JSON、空数组元素、
            非整数、越界/负数、非法枚举与 scan.roots 中的 .. 段；PUT /api/config 写库前整批校验，
@@ -55,7 +65,7 @@ MediaLib 发布包版本标记
   V1.0.4 : 文件清单自动刷新、忽略候选移除、设置项中文化、用户改密与保存按钮
   V1.0.3 : 首次登录停留在登录页、TMDB 配置热重载崩溃
 
-DLL 校验: MediaLib.dll  SHA256=7ea04c6287b45e23cde923f66a4a2328efaa65ecc3a130c80db76a9e3eb945b3
+DLL 校验: MediaLib.dll  SHA256=994c29040e98eba87f8a2c6693516e1d2352a6c073a7d522f02333e694bfd423
 
 升级提醒:
   升级前先彻底停止旧服务(确认任务管理器无 MediaLib.exe 或 Windows 服务已停止)，再解压覆盖；
@@ -80,4 +90,10 @@ DLL 校验: MediaLib.dll  SHA256=7ea04c6287b45e23cde923f66a4a2328efaa65ecc3a130c
   回退改为逐级：已整理文件需依次 已整理→预演→已确认→待办 退回，不能跨级。
   批量预演的 500 崩溃已消除；目标路径相同的文件仍以“重复冲突”标为 Skip 展示，不会自动覆盖。
   如从其他机器访问，还需在目标机防火墙/安全组放行 TCP 5080 入站。
+  旧库首次启动会自动补 media_files.scanned_at 列(用 updated_at 回填近似值)并创建索引 A1，无需手工改库。
+  自动检索并确认现在会直接完成整理落盘(物理移动/复制/硬链接)，无需再到预演页二次确认；请确认目标根、
+  命名模板(template.movie/template.series)与策略(strategy.default)配置正确后再用，且需 match+organize 双权限。
+  自动整理失败文件不丢弃：多候选留待办、预演冲突留已确认、落盘失败留预演中；已整理列表仅含落盘成功文件，
+  支持整批撤销与逐级回退(已整理→预演→已确认→待办，不可跨级)。
+  侧栏与关于页现显示实际部署目录 VERSION.txt 的版本；缺文件时显示“开发构建/未打包”，查看说明需 view 权限。
   运行日志位于 app_data/logs/，按自然日分割；请关注磁盘占用并按需清理过期 .log。

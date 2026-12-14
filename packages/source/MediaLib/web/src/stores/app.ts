@@ -18,7 +18,8 @@ export const useAppStore = defineStore('app', {
     progress: {} as Record<string, Progress>,
     alerts: [] as string[],
     pendingRestart: false,
-    configVersion: 0
+    configVersion: 0,
+    appInfo: { version: '', edition: '', buildDate: '', releaseNote: '', releaseNoteUrl: '' } as any
   }),
   getters: {
     can: (s) => (permission: string) => {
@@ -38,6 +39,9 @@ export const useAppStore = defineStore('app', {
   actions: {
     async init() {
       try {
+        // 版本信息来自服务端 VERSION.txt，登录后与登录页均可读取（/api/about 匿名可用）
+        const about = await api.get('/api/about').catch(() => null)
+        if (about) this.appInfo = about
         this.user = await api.get('/api/auth/status')
         if (this.user.authenticated) {
           const config = await api.get('/api/config').catch(() => null)
