@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("MediaLibTray")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+164755774f2bb50e7487432357bb27aa35726a7f4e0c2daacf348513efcc7bc3")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+2e5a129dc5cdec597d09c5ffcb293bc0f14d00eaf04658451ca76c85231be419")]
 [assembly: System.Reflection.AssemblyProductAttribute("MediaLibTray")]
 [assembly: System.Reflection.AssemblyTitleAttribute("MediaLibTray")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
