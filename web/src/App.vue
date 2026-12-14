@@ -56,7 +56,14 @@ async function logout() {
           </router-link>
         </div>
       </nav>
-      <div class="sidebar-foot">{{ store.appInfo.version || '版本未知' }} · B/S 收缩版<br />只读媒体内容 · 不播放</div>
+      <div class="sidebar-foot">
+        <div class="foot-version">
+          <span>{{ store.appInfo.version || '版本未知' }} · B/S 收缩版</span>
+          <router-link v-if="store.updateInfo.hasUpdate" to="/about" class="update-badge"
+            :title="`发现新版本 ${store.updateInfo.latest}，点击查看`">⬆ 新版本 {{ store.updateInfo.latest }}</router-link>
+        </div>
+        <span>只读媒体内容 · 不播放</span>
+      </div>
     </aside>
     <div class="main">
       <header class="topbar">

@@ -100,6 +100,24 @@ public static class Api
                 throw;
             }
         });
+
+        // 应用内自更新：需 config 权限。prepare 仅下载校验不动现有文件；apply 调度进程外 helper 替换并重启；status 供前端轮询。
+        app.MapGet("/api/system/update/status", (HttpContext ctx, SelfUpdateService updates) =>
+            Ok(updates.GetStatus(), ctx)).AllowAnonymous();
+        app.MapPost("/api/system/update/prepare", async (HttpContext ctx, SelfUpdateService updates, AuthService auth) =>
+        {
+            ctx.Require("config");
+            var status = await updates.PrepareAsync();
+            await auth.AuditAsync(ctx, "准备自更新", status.Target, status.Phase);
+            return Ok(status, ctx);
+        });
+        app.MapPost("/api/system/update/apply", async (HttpContext ctx, SelfUpdateService updates, AuthService auth, IHostApplicationLifetime lifetime) =>
+        {
+            ctx.Require("config");
+            var status = await updates.ApplyAsync(lifetime, ctx.User.Identity?.Name ?? "");
+            await auth.AuditAsync(ctx, "应用自更新", status.Target, "已调度");
+            return Ok(status, ctx);
+        });
     }
 
     private static void MapAuth(WebApplication app)
@@ -885,6 +903,10 @@ public static class Api
             releaseNote = versions.Info.ReleaseNote,
             releaseNoteUrl = string.IsNullOrEmpty(versions.Info.ReleaseNote) ? "" : "/api/about/release-note"
         }, ctx)).AllowAnonymous();
+        // 更新检测：匿名可用，从公开版本清单判断本地版本是否落后；失败静默降级为“未能检测”。
+        // force=1 跳过 30 分钟缓存（关于页“重新检测”用）。
+        app.MapGet("/api/about/update-check", async (HttpContext ctx, UpdateCheckService updates) =>
+            Ok(await updates.CheckAsync(Q(ctx, "force") == "1"), ctx)).AllowAnonymous();
         // 版本说明正文：仅读取 VERSION.txt 中登记的 docs/release-notes/*.txt，路径在 VersionService 内校验。
         app.MapGet("/api/about/release-note", (HttpContext ctx, VersionService versions) =>
         {

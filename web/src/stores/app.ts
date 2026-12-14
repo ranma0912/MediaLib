@@ -19,7 +19,8 @@ export const useAppStore = defineStore('app', {
     alerts: [] as string[],
     pendingRestart: false,
     configVersion: 0,
-    appInfo: { version: '', edition: '', buildDate: '', releaseNote: '', releaseNoteUrl: '' } as any
+    appInfo: { version: '', edition: '', buildDate: '', releaseNote: '', releaseNoteUrl: '' } as any,
+    updateInfo: { current: '', latest: '', hasUpdate: false, name: '', publishedAt: '', releaseUrl: '', message: '' } as any
   }),
   getters: {
     can: (s) => (permission: string) => {
@@ -42,6 +43,9 @@ export const useAppStore = defineStore('app', {
         // 版本信息来自服务端 VERSION.txt，登录后与登录页均可读取（/api/about 匿名可用）
         const about = await api.get('/api/about').catch(() => null)
         if (about) this.appInfo = about
+        // 更新检测：登录后自动探测一次，失败静默降级（后端已兜底，不阻断启动）
+        const upd = await api.get('/api/about/update-check').catch(() => null)
+        if (upd) this.updateInfo = upd
         this.user = await api.get('/api/auth/status')
         if (this.user.authenticated) {
           const config = await api.get('/api/config').catch(() => null)
@@ -51,6 +55,11 @@ export const useAppStore = defineStore('app', {
           }
         }
       } finally { this.ready = true }
+    },
+    async checkUpdate(force = false) {
+      const upd = await api.get(force ? '/api/about/update-check?force=1' : '/api/about/update-check')
+      this.updateInfo = upd
+      return upd
     },
     async login(userName: string, password: string, captcha: string) {
       const r: any = await api.post('/api/auth/login', { userName, password, captcha })
