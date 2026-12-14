@@ -1,0 +1,39 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.19（在线更新·版本检测版）
+发布日期    : 2026-12-14
+交付包      : MediaLib-发布包-V1.0.19.zip / MediaLib-源码包-V1.0.19.zip
+对应说明    : docs/release-notes/V1.0.19.txt
+基线版本    : V1.0.18（本版合并 V1.0.18 打包后累积的全部未发布改动）
+
+一、新增
+- 新版本检测：新增 UpdateCheckService（src/MediaLib/Infrastructure/UpdateCheckService.cs），匿名读取公开仓库 Release 判断是否为最新版本——首选 GitHub repos/releases/latest，失败自动回退 Gitee repos/releases 取首个 Release；按 Vx.y.z 数字逐段比较（忽略前缀 V 与版本名后缀），带 30 分钟内存缓存与 8 秒超时。新增匿名端点 GET /api/about/update-check?force=1（force=1 跳过缓存强制检测），返回 { current, latest, name, publishedAt, releaseUrl, hasUpdate, message }；任何网络/解析异常静默降级为“未能检测更新”，不影响服务启动与登录。新增配置项 MediaLib:UpdateSource（github/gitee，默认 github）与 MediaLib:UpdateRepo（默认 ranma0912/MediaLib）。前端登录后自动检测一次：侧栏版本号旁出现红色脉冲角标「⬆ 新版本 Vx.y.z」（点击进「关于」页），「关于」页顶部显示醒目更新横幅（版本号/版本名/发布日期 + 查看新版本/版本说明按钮），版本号行提供「重新检测」按钮与「已是最新」标识。
+- 在线自更新（下载+安装+自动重启）：新增 SelfUpdateService（src/MediaLib/Infrastructure/SelfUpdateService.cs）与三个端点（均需 config 权限并写审计日志）：POST /api/system/update/prepare（解析最新 Release → 从 Gitee 优先下载发布包，GitHub 仅兜底 → 校验包内 MediaLib.deps.json 与 VERSION.txt 版本号高于当前 → 比对前端资源判断是否需要重载 → 记录 manifest）、POST /api/system/update/apply（备份将被覆盖的程序文件 → 启动进程外 helper → 当前进程退出）、GET /api/system/update/status（供前端轮询更新阶段与结果）。helper 脚本独立执行：等待旧进程退出 → 停服 → 解压覆盖程序文件（保留现场 appsettings.json 与 app_data/，更新 VERSION.txt）→ 健康检查（地址跟随实际监听端口，发布 5080/测试 8050）→ 失败自动回滚备份并重启 → 写状态文件。进程模式重启改为先把命令行写入独立 .cmd 再由 Start-Process 直接执行，规避引号嵌套导致新进程起不来的问题。前端「关于」页在有新版本且具 config 权限时提供「下载更新」→「立即安装并重启」，轮询等待服务恢复；更新成功且前端资源变化时显示醒目提示「请关闭当前页面后重新打开」，并附「立即刷新」按钮。
+
+二、修复
+- 无（本版为功能新增，未修复生产缺陷）。
+
+三、变更
+- 「关于」页 UI 重构：整合版本检测横幅、更新流程按钮与状态、重启后重载提示；侧栏底部版本号区域支持更新角标跳转。
+- appsettings.json 新增 MediaLib:UpdateSource 与 MediaLib:UpdateRepo 两项配置（非现场覆盖项；自更新时会保留现场 appsettings.json，历史改过的代理/端口/更新源不受影响）。
+- 更新检测与自更新均依赖公开仓库 Release（tag/附件匿名可读）；仓库设为公开后无需任何令牌。发布包附件在 Release 中统一使用 ASCII 名 MediaLib-Release-Vx.y.z.zip / MediaLib-Source-Vx.y.z.zip，与本地中文包名一一对应（说明正文首行注明）。
+- 数据库无变更；6 个部署脚本继续取自 deploy/ 母版、无改动；运行依赖不变：.NET 10 ASP.NET Core Runtime（主服务）+ .NET 10 Windows Desktop Runtime（托盘），默认监听 http://0.0.0.0:5080。
+
+四、升级注意事项
+- 升级前必须先彻底停止旧服务/进程（确认任务管理器无 MediaLib.exe 或 Windows 服务已停止），再解压覆盖；否则 Windows 文件锁定会导致 MediaLib.dll 未替换、仍运行旧代码。app_data 目录（数据库/密钥/日志/凭据文件/初始口令文件）请保留，不要删除。
+- 在线自更新会有约 3 秒服务中断（Windows 无法在线替换被进程锁定的 DLL，实测约 3.2 秒恢复），并非零停机热替换；执行前请避开业务高峰。更新触发者需同时具备 config 权限（与系统重启同级），操作全程写审计日志。
+- 自更新只覆盖程序文件与 VERSION.txt，保留现场 appsettings.json 和 app_data/（数据库、密钥、日志、凭据均不动）；因此新版新增的配置项不会自动写入已存在的现场配置，如需启用新配置请手工添加。任一阶段失败会自动恢复更新前备份并重启旧版本，状态可在「关于」页或 /api/system/update/status 查看。
+- 更新检测默认读取 GitHub 最新 Release，失败回退 Gitee；国内网络下 GitHub API 偶发超时属正常，回退机制会兜底，界面显示“未能检测更新”时不影响任何功能，可稍后点「重新检测」。手动升级部署后，版本号以随包 VERSION.txt 为准。
+- 更新包下载地址依赖 Gitee Release 附件（国内约 2MB/s）；如现场网络无法访问 gitee.com，prepare 会回退 GitHub 源，国内可能较慢或失败，此时请改用手动整包升级。
+- 存量账号若仍是历史默认口令，升级后首登仍需到 /change-password 改密；新库随机口令文件与登录限速/验证码行为不变。TMDB 代理 tmdb.proxyUrl 默认 http://127.0.0.1:19090，地址变更需重启服务；各列表每页固定 30 行不可配置。
+- 如从其他机器访问，需在目标机防火墙/安全组放行 TCP 5080 入站。运行日志位于 app_data/logs/，按自然日分割；请关注磁盘占用并按需清理过期 .log。自更新备份存于 app_data/updates/backup/，确认更新稳定后可手工清理旧备份释放磁盘。
+
+五、验证记录
+- 构建：后端 dotnet publish -c Release --self-contained false（portable，不带 -r）0 警告 0 错误；托盘 dotnet publish -c Release 0 警告 0 错误；前端 npm run build 通过（22 个 dist 文件）。主 DLL SHA256=866f49dba0c2171459adc02dcf1e899296a7c0f454a55baf274f9b241690f4b7。
+- 版本检测（8050 隔离三轮）：当前 V1.0.17 / 远端 V1.0.18 时 hasUpdate=true 且携带版本名、发布时间、Release 链接；当前与远端同为 V1.0.18 时 hasUpdate=false“当前已是最新版本”；GitHub 源失败自动回退 Gitee 成功（publishedAt 为 +08:00 格式）；两源均不可达时静默降级“未能检测更新”，端点仍返回 200、服务正常。匿名访问端点 200，无需登录。
+- 自更新完整闭环（8050 隔离，生产库副本，VERSION.txt 置 V1.0.17 触发）：prepare 从 Gitee 下载发布包（17MB 约 8 秒）校验通过，phase=ready、目标 V1.0.18、来源 Gitee、needsFrontendReload=true，manifest 中 sha256 与实际包一致；apply 后服务 3.2 秒恢复，VERSION.txt 更新为 V1.0.18、新版 DLL 运行，现场 appsettings.json 自定义标记保留，最终 status=done/ok=true/needsFrontendReload=true，manifest 已清理，health=200。
+- 自更新失败路径：helper 脚本审阅确认异常时恢复 backup 目录并重启旧版本的回滚逻辑完整；版本不高于当前时 prepare 拒绝更新；包内缺 MediaLib.deps.json 或版本号解析失败时校验拦截。
+- 过程中修复 4 个实测问题：GitHub 大包下载过慢（改为 Gitee 优先）、包内 VERSION.txt 版本号解析锚点错误、helper 进程模式重启命令行引号嵌套导致新进程起不来（改为独立 .cmd + Start-Process）、版本解析偶发超时（Gitee 优先 + 延长超时）。
+- 静态资源同步：dist 已同步到源码 wwwroot，publish/wwwroot 与发布包 wwwroot 从干净 dist 重建为 66 文件（22 原始 + 22 .br + 22 .gz），index.html MD5 与 dist 一致，gz 解压与源一致，无历史 hash chunk 残留。
+- 隔离冒烟服务均已停止、8050 端口释放；生产 D:\MediaLib 未触碰。
+- 发布包验证：两个 zip 文件名、包内 VERSION.txt、本说明版本号一致；发布包采用 portable publish，主程序与托盘程序均发布，包根目录带 MediaLibTray.exe；6 个脚本与 deploy/ 母版 MD5 一致；源码包带 deploy/ 子目录且排除 wwwroot/bin/obj/app_data/node_modules/dist。

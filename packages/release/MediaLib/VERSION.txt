@@ -1,12 +1,22 @@
 MediaLib 发布包版本标记
 ========================
-版本      : V1.0.18 (资源监控·检索提速·全自动整理·日志与版本展示版)
+版本      : V1.0.19 (在线更新·版本检测版)
 构建日期  : 2026-12-14
 目标框架  : .NET 10 ASP.NET Core Runtime (框架依赖部署)
-版本说明  : docs/release-notes/V1.0.18.txt（历史版本见同目录）
-包文件名  : MediaLib-发布包-V1.0.18.zip / MediaLib-源码包-V1.0.18.zip
+版本说明  : docs/release-notes/V1.0.19.txt（历史版本见同目录）
+包文件名  : MediaLib-发布包-V1.0.19.zip / MediaLib-源码包-V1.0.19.zip
 
 本版新增/修复:
+  V1.0.19: 新增新版本检测(UpdateCheckService，匿名读公开仓库 Release，GitHub releases/latest 优先、
+           Gitee releases 回退，Vx.y.z 数字比较，30 分钟缓存/8 秒超时；GET /api/about/update-check?force=1
+           返回 current/latest/hasUpdate/releaseUrl 等，异常静默降级；配置 UpdateSource/UpdateRepo；
+           登录后自动检测，侧栏红色角标+关于页更新横幅+重新检测按钮)。新增在线自更新(SelfUpdateService，
+           三个端点 update/prepare、update/apply、update/status 均需 config 权限；prepare 从 Gitee 优先下载
+           发布包、校验包内版本号与 deps.json、比对前端资源；apply 备份程序文件后启动进程外 helper：
+           等旧进程退出→停服→解压覆盖(保留现场 appsettings.json 与 app_data/)→健康检查→失败自动回滚
+           →重启；进程模式用独立 .cmd+Start-Process 规避引号嵌套；前端「下载更新」→「安装并重启」→
+           轮询等待恢复→提示关闭前端页面重新打开)。数据库无变更，新增 2 项配置(UpdateSource/UpdateRepo)，
+           6 个部署脚本无改动
   V1.0.18: 仪表盘新增服务资源监控(内存/CPU 占用/进程磁盘 IO/app_data 所在盘容量，3 秒刷新，
            ResourceMonitor)；新增复合索引 ix_match_records_media_file_state(索引 A1)修复检索首屏慢，
            14.4s→0.03~0.06s；GET /api/files 改服务端分页+path 搜索，新增 scanned_at 扫描完成时间(精确到秒，
@@ -65,7 +75,7 @@ MediaLib 发布包版本标记
   V1.0.4 : 文件清单自动刷新、忽略候选移除、设置项中文化、用户改密与保存按钮
   V1.0.3 : 首次登录停留在登录页、TMDB 配置热重载崩溃
 
-DLL 校验: MediaLib.dll  SHA256=994c29040e98eba87f8a2c6693516e1d2352a6c073a7d522f02333e694bfd423
+DLL 校验: MediaLib.dll  SHA256=866f49dba0c2171459adc02dcf1e899296a7c0f454a55baf274f9b241690f4b7
 
 升级提醒:
   升级前先彻底停止旧服务(确认任务管理器无 MediaLib.exe 或 Windows 服务已停止)，再解压覆盖；
@@ -97,3 +107,7 @@ DLL 校验: MediaLib.dll  SHA256=994c29040e98eba87f8a2c6693516e1d2352a6c073a7d52
   支持整批撤销与逐级回退(已整理→预演→已确认→待办，不可跨级)。
   侧栏与关于页现显示实际部署目录 VERSION.txt 的版本；缺文件时显示“开发构建/未打包”，查看说明需 view 权限。
   运行日志位于 app_data/logs/，按自然日分割；请关注磁盘占用并按需清理过期 .log。
+  本版新增在线更新：登录后自动检测公开仓库 Release 新版本，有新版且具 config 权限时可在关于页「下载更新」→「安装并重启」，
+  更新会有约 3 秒服务中断(非零停机)，只覆盖程序文件与 VERSION.txt、保留现场 appsettings.json 与 app_data/，
+  失败自动回滚旧版本；更新成功且前端资源变化时请关闭前端页面后重新打开。更新备份位于 app_data/updates/backup/，
+  确认稳定后可手工清理。若网络无法访问 gitee.com，prepare 会回退 GitHub 源(国内可能较慢)，此时请改用手动整包升级。
