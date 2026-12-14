@@ -24,6 +24,9 @@ public sealed class UpdateStatus
     public string UpdatedAtUtc { get; set; } = "";
     public bool NeedsFrontendReload { get; set; }
     public string DownloadUrl { get; set; } = "";
+    /// <summary>托盘协同状态：idle/restarting/staging/updated/pending/failed。</summary>
+    public string TrayState { get; set; } = "";
+    public string TrayMessage { get; set; } = "";
 }
 
 /// <summary>
@@ -38,11 +41,13 @@ public sealed class SelfUpdateService
 {
     private const string ServiceModeEnv = "MEDIALIB_AS_SERVICE";
     private static readonly Regex VersionRegex = new(@"^V?(\d+)\.(\d+)\.(\d+)", RegexOptions.IgnoreCase);
+    private static readonly JsonSerializerOptions StatusJsonOptions = new() { PropertyNameCaseInsensitive = true };
     private static readonly string[] ProtectedNames = { "appsettings.json" };
 
     private readonly IHttpClientFactory _httpFactory;
     private readonly IConfiguration _config;
     private readonly VersionService _versions;
+    private readonly TrayUpdateCoordinator _tray;
     private readonly ILogger<SelfUpdateService> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
@@ -56,11 +61,12 @@ public sealed class SelfUpdateService
     private string ServiceName => _config["MediaLib:WindowsServiceName"] ?? "MediaLib";
     private bool IsServiceMode => Environment.GetEnvironmentVariable(ServiceModeEnv) == "true";
 
-    public SelfUpdateService(IHttpClientFactory httpFactory, IConfiguration config, VersionService versions, ILogger<SelfUpdateService> logger)
+    public SelfUpdateService(IHttpClientFactory httpFactory, IConfiguration config, VersionService versions, TrayUpdateCoordinator tray, ILogger<SelfUpdateService> logger)
     {
         _httpFactory = httpFactory;
         _config = config;
         _versions = versions;
+        _tray = tray;
         _logger = logger;
     }
 
@@ -74,6 +80,7 @@ public sealed class SelfUpdateService
         public string BackupDir { get; set; } = "";
         public bool NeedsFrontendReload { get; set; }
         public string CreatedUtc { get; set; } = "";
+        public string TrayRequestId { get; set; } = "";
     }
 
     private sealed class UpdatePlan
@@ -89,7 +96,7 @@ public sealed class SelfUpdateService
         try
         {
             if (File.Exists(StatusPath))
-                return JsonSerializer.Deserialize<UpdateStatus>(File.ReadAllText(StatusPath)) ?? new UpdateStatus();
+                return JsonSerializer.Deserialize<UpdateStatus>(File.ReadAllText(StatusPath), StatusJsonOptions) ?? new UpdateStatus();
         }
         catch { /* 状态文件损坏时返回 idle，不阻断 */ }
         return new UpdateStatus { Current = _versions.Info.Version };
@@ -167,6 +174,15 @@ public sealed class SelfUpdateService
                     var s = new UpdateStatus { Phase = "failed", Current = current, Target = plan.Tag, Message = "发布包结构无效（缺少 MediaLib.deps.json）" };
                     WriteStatus(s); return s;
                 }
+                // 托盘是发布包的一部分：缺失时拒绝更新，避免主服务升级而托盘留在旧版本。
+                foreach (var trayName in new[] { "MediaLibTray.exe", "MediaLibTray.dll", "MediaLibTray.deps.json", "MediaLibTray.runtimeconfig.json" })
+                {
+                    if (zip.GetEntry(trayName) is null)
+                    {
+                        var s = new UpdateStatus { Phase = "failed", Current = current, Target = plan.Tag, Message = $"发布包结构无效（缺少 {trayName}）" };
+                        WriteStatus(s); return s;
+                    }
+                }
                 var verEntry = zip.GetEntry("VERSION.txt");
                 if (verEntry is null)
                 {
@@ -234,15 +250,34 @@ public sealed class SelfUpdateService
                 throw new AppException("E-STATE", "当前版本已是目标版本", 409);
 
             var current = _versions.Info.Version;
-            WriteStatus(new UpdateStatus { Phase = "applying", Current = current, Target = manifest.Target, Message = "正在备份当前程序文件…", NeedsFrontendReload = manifest.NeedsFrontendReload, DownloadUrl = manifest.DownloadUrl });
+            // 先消化上一次残留的托盘暂存更新，再为本轮更新申请托盘退出。
+            await _tray.FlushPendingAsync();
+            var requestId = Guid.NewGuid().ToString("N");
+            var trayDirect = await _tray.RequestExitAsync(requestId, manifest.Target, TimeSpan.FromSeconds(12));
+            manifest.TrayRequestId = requestId;
+            var trayState = trayDirect ? "restarting" : "staging";
+            var trayMessage = trayDirect
+                ? "托盘已确认退出，替换完成后将在用户会话自动重启"
+                : "旧版托盘未响应退出请求，托盘文件将暂存，退出后自动应用";
+
+            WriteStatus(new UpdateStatus
+            {
+                Phase = "applying", Current = current, Target = manifest.Target,
+                Message = "正在备份当前程序文件…", NeedsFrontendReload = manifest.NeedsFrontendReload,
+                DownloadUrl = manifest.DownloadUrl, TrayState = trayState, TrayMessage = trayMessage
+            });
 
             // 备份将被覆盖的文件（zip 内条目，排除受保护文件与 app_data）。
             BackupCurrentFiles(manifest.BackupDir);
 
-            var helper = BuildHelperScript(manifest);
-            var pid = Environment.ProcessId;
+            var helper = BuildHelperScript(manifest, requestId, trayDirect);
 
-            WriteStatus(new UpdateStatus { Phase = "verifying", Current = current, Target = manifest.Target, Message = "已调度更新，服务即将重启并在后台完成替换…", NeedsFrontendReload = manifest.NeedsFrontendReload, DownloadUrl = manifest.DownloadUrl });
+            WriteStatus(new UpdateStatus
+            {
+                Phase = "verifying", Current = current, Target = manifest.Target,
+                Message = "已调度更新，服务即将重启并在后台完成替换…", NeedsFrontendReload = manifest.NeedsFrontendReload,
+                DownloadUrl = manifest.DownloadUrl, TrayState = trayState, TrayMessage = trayMessage
+            });
 
             LaunchHelper(helper);
             _ = Task.Run(async () => { await Task.Delay(300); lifetime.StopApplication(); });
@@ -251,7 +286,8 @@ public sealed class SelfUpdateService
             {
                 Phase = "verifying", Current = current, Target = manifest.Target,
                 Message = "更新已调度，服务正在重启", NeedsFrontendReload = manifest.NeedsFrontendReload,
-                DownloadUrl = manifest.DownloadUrl, UpdatedAtUtc = DateTime.UtcNow.ToString("o")
+                DownloadUrl = manifest.DownloadUrl, UpdatedAtUtc = DateTime.UtcNow.ToString("o"),
+                TrayState = trayState, TrayMessage = trayMessage
             };
         }
         finally { _gate.Release(); }
@@ -349,8 +385,8 @@ public sealed class SelfUpdateService
         catch { return null; }
     }
 
-    /// <summary>生成 PowerShell helper：等待旧进程退出 → 停服 → 解压覆盖 → 校验 → 启服；失败则回滚。用 cmd 启动器脱离进程树并绕过执行策略。</summary>
-    private string BuildHelperScript(Manifest m)
+    /// <summary>生成 PowerShell helper：等待旧进程退出 → 停服 → 解压覆盖/暂存托盘 → 校验 → 启服；失败则回滚。用 cmd 启动器脱离进程树并绕过执行策略。</summary>
+    private string BuildHelperScript(Manifest m, string requestId, bool trayDirect)
     {
         var pid = Environment.ProcessId;
         var baseDir = BaseDir.TrimEnd(Path.DirectorySeparatorChar);
@@ -371,46 +407,67 @@ public sealed class SelfUpdateService
         var listenUrl = _config["Kestrel:Endpoints:Http:Url"] ?? "http://0.0.0.0:5080";
         var healthUrl = BuildHealthUrl(listenUrl);
 
+        // 托盘协作路径：托盘未确认退出时只写暂存目录，不覆盖运行中的 exe/dll。
+        var trayDir = Path.Combine(AppPaths.Resolve("app_data/updates"), "tray");
+        var trayPending = TrayUpdateProtocol.PendingPath(trayDir);
+        var trayReady = TrayUpdateProtocol.ReadyPath(trayDir);
+        var trayStage = TrayUpdateProtocol.StagePath(trayDir);
+        if (!trayDirect) Directory.CreateDirectory(trayPending);
+        var doneState = trayDirect ? "updated" : "pending";
+        var doneMsg = trayDirect
+            ? "托盘程序已替换并在用户会话自动重启"
+            : "托盘程序已暂存，退出托盘或重新登录后自动生效";
+
         // PowerShell 脚本内容由本进程自身信息拼接，非外部用户输入；对单引号做转义。
         var q = new Func<string, string>(v => "'" + (v ?? "").Replace("'", "''") + "'");
-        var prev = GetStatus();
 
         var ps = new StringBuilder();
         ps.AppendLine("$ErrorActionPreference='Stop'");
         ps.AppendLine($"$baseDir={q(baseDir)}; $pending={q(pending)}; $backup={q(backup)}; $status={q(statusPath)}; $manifest={q(manifestPath)}; $restartCmd={q(restartCmdFile)}");
-        ps.AppendLine($"$pid0={pid}; $svc={q(svc)}; $mode={q(mode)}; $target={q(m.Target)}; $current={q(m.Current)}; $needReload=" + (m.NeedsFrontendReload ? "$true" : "$false"));
-        ps.AppendLine("function Write-St($phase,$ok,$msg){ $o=@{phase=$phase;ok=[bool]$ok;current=$current;target=$target;message=$msg;updatedAtUtc=(Get-Date).ToUniversalTime().ToString('o');needsFrontendReload=[bool]$needReload;downloadUrl=''}; [IO.File]::WriteAllText($status,($o|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false))) }");
+        ps.AppendLine($"$trayDir={q(trayDir)}; $trayPending={q(trayPending)}; $trayReady={q(trayReady)}; $trayStage={q(trayStage)}; $trayReq={q(requestId)}; $trayDirect=" + (trayDirect ? "$true" : "$false"));
+        ps.AppendLine($"$pid0={pid}; $svc={q(svc)}; $mode={q(mode)}; $target={q(m.Target)}; $current={q(m.Current)}; $needReload=" + (m.NeedsFrontendReload ? "$true" : "$false") + $"; $trayDoneState={q(doneState)}; $trayDoneMsg={q(doneMsg)}");
+        ps.AppendLine("function Write-St($phase,$ok,$msg,$ts='',$tm=''){ $o=@{phase=$phase;ok=[bool]$ok;current=$current;target=$target;message=$msg;updatedAtUtc=(Get-Date).ToUniversalTime().ToString('o');needsFrontendReload=[bool]$needReload;downloadUrl='';trayState=$ts;trayMessage=$tm}; [IO.File]::WriteAllText($status,($o|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false))) }");
+        ps.AppendLine("function Write-Ready($applied,$staged,$rolledBack,$msg){ $o=@{requestId=$trayReq;applied=[bool]$applied;staged=[bool]$staged;rolledBack=[bool]$rolledBack;message=$msg;finishedUtc=(Get-Date).ToUniversalTime().ToString('o')}; [IO.File]::WriteAllText($trayReady,($o|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false))) }");
         ps.AppendLine("function Wait-Pid { param($p) $t=0; while ((Get-Process -Id $p -ErrorAction SilentlyContinue) -and $t -lt 90) { Start-Sleep -Seconds 1; $t++ } }");
+        ps.AppendLine("function Wait-Tray { param($wait) $t=0; while ($wait -and (Get-Process -Name MediaLibTray -ErrorAction SilentlyContinue) -and $t -lt 30) { Start-Sleep -Seconds 1; $t++ } }");
         ps.AppendLine("try {");
         ps.AppendLine("  Wait-Pid $pid0");
         ps.AppendLine("  if ($mode -eq 'service') { sc.exe stop $svc | Out-Null; $t=0; while ((sc.exe query $svc | Select-String 'STOPPED') -eq $null -and $t -lt 20) { Start-Sleep -Seconds 1; $t++ } }");
-        ps.AppendLine("  Write-St 'applying' $false '正在替换程序文件…'");
+        ps.AppendLine("  Wait-Tray $trayDirect");
+        ps.AppendLine("  Write-St 'applying' $false '正在替换程序文件…' 'applying' '正在与托盘协同'");
         ps.AppendLine("  Add-Type -AssemblyName System.IO.Compression.FileSystem");
         ps.AppendLine("  $zip=[IO.Compression.ZipFile]::OpenRead($pending)");
+        ps.AppendLine("  $stageFiles=@()");
         ps.AppendLine("  try {");
         ps.AppendLine("    foreach ($e in $zip.Entries) {");
         ps.AppendLine("      $rel=$e.FullName -replace '\\\\','/'; if (-not $rel -or $rel.EndsWith('/')) { continue }");
         ps.AppendLine("      $first=($rel -split '/')[0]; if ($first -ieq 'app_data') { continue }; if ($rel -ieq 'appsettings.json') { continue }");
-        ps.AppendLine("      $dst=[IO.Path]::Combine($baseDir,($rel -replace '/',[IO.Path]::DirectorySeparatorChar))");
+        ps.AppendLine("      $isTray=$rel -like 'MediaLibTray.*'");
+        ps.AppendLine("      if ($isTray -and -not $trayDirect) { $dst=[IO.Path]::Combine($trayPending,($rel -replace '/',[IO.Path]::DirectorySeparatorChar)); $stageFiles += $rel }");
+        ps.AppendLine("      else { $dst=[IO.Path]::Combine($baseDir,($rel -replace '/',[IO.Path]::DirectorySeparatorChar)) }");
         ps.AppendLine("      $dir=[IO.Path]::GetDirectoryName($dst); if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }");
         ps.AppendLine("      $stream=$e.Open(); $fs=[IO.File]::Open($dst,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $stream.CopyTo($fs) } finally { $fs.Dispose(); $stream.Dispose() }");
         ps.AppendLine("    }");
         ps.AppendLine("  } finally { $zip.Dispose() }");
+        ps.AppendLine("  if (-not $trayDirect) { $stageObj=@{requestId=$trayReq;target=$target;files=@($stageFiles);createdUtc=(Get-Date).ToUniversalTime().ToString('o')}; [IO.File]::WriteAllText($trayStage,($stageObj|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false))) }");
+        ps.AppendLine("  Write-Ready $trayDirect (-not $trayDirect) $false '程序文件已替换'");
         ps.AppendLine("  Remove-Item $manifest -Force -ErrorAction SilentlyContinue");
-        ps.AppendLine("  Write-St 'verifying' $false '程序文件已替换，正在重启服务…'");
+        ps.AppendLine("  Write-St 'verifying' $false '程序文件已替换，正在重启服务…' $trayDoneState $trayDoneMsg");
         ps.AppendLine("  if ($mode -eq 'service') { sc.exe start $svc | Out-Null }");
         ps.AppendLine("  else { Start-Process -FilePath $restartCmd -WorkingDirectory " + q(cwd) + " -WindowStyle Hidden }");
         ps.AppendLine("  $ok=$false; $t=0; while ($t -lt 60) { Start-Sleep -Seconds 1; try { $r=Invoke-WebRequest -UseBasicParsing " + q(healthUrl) + " -TimeoutSec 2; if ($r.StatusCode -eq 200) { $ok=$true; break } } catch {}; $t++ }");
         ps.AppendLine("  if (-not $ok) { throw '更新后健康检查未通过' }");
-        ps.AppendLine("  Write-St 'done' $true '更新完成'");
+        ps.AppendLine("  Write-St 'done' $true '更新完成' $trayDoneState $trayDoneMsg");
         ps.AppendLine("} catch {");
         ps.AppendLine("  $err=$_.Exception.Message");
-        ps.AppendLine("  Write-St 'applying' $false ('更新失败，正在回滚：' + $err)");
+        ps.AppendLine("  Write-Ready $false $false $true ('更新失败，已回滚：' + $err)");
+        ps.AppendLine("  if (-not $trayDirect) { Remove-Item $trayStage -Force -ErrorAction SilentlyContinue; Remove-Item $trayPending -Recurse -Force -ErrorAction SilentlyContinue }");
+        ps.AppendLine("  Write-St 'applying' $false ('更新失败，正在回滚：' + $err) 'failed' ('托盘更新未生效：' + $err)");
         ps.AppendLine("  try { if (Test-Path $backup) { Get-ChildItem $backup -Recurse -File | ForEach-Object { $rel=$_.FullName.Substring($backup.Length).TrimStart('\\','/'); $dst=[IO.Path]::Combine($baseDir,$rel); $d=[IO.Path]::GetDirectoryName($dst); if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; Copy-Item $_.FullName $dst -Force } } } catch {}");
         ps.AppendLine("  if ($mode -eq 'service') { sc.exe stop $svc | Out-Null; $t=0; while ((sc.exe query $svc | Select-String 'STOPPED') -eq $null -and $t -lt 20) { Start-Sleep -Seconds 1; $t++ }; sc.exe start $svc | Out-Null }");
         ps.AppendLine("  else { Start-Process -FilePath $restartCmd -WorkingDirectory " + q(cwd) + " -WindowStyle Hidden }");
         ps.AppendLine("  Start-Sleep -Seconds 3");
-        ps.AppendLine("  Write-St 'failed' $false ('更新失败已回滚到旧版本：' + $err)");
+        ps.AppendLine("  Write-St 'failed' $false ('更新失败已回滚到旧版本：' + $err) 'failed' ('托盘程序保持旧版本：' + $err)");
         ps.AppendLine("}");
 
         var psFile = Path.Combine(dir, $"update-{Guid.NewGuid():N}.ps1");

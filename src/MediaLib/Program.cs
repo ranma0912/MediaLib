@@ -63,6 +63,8 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
 builder.Services.AddAuthorization();
 builder.Services.AddSignalR();
 builder.Services.AddHttpClient();
+builder.Services.AddSingleton<TrayUpdateCoordinator>();
+builder.Services.AddHostedService<TrayUpdateFlushService>();
 // TMDB 走可配置的 HTTP 代理（生产机直连不通）。代理属于运行时配置，随配置快照读取；
 // 具名客户端复用 handler 池，避免逐请求新建。AniDB 仍用默认客户端直连（日志正常，无需代理）。
 builder.Services.AddHttpClient("tmdb", (sp, client) =>

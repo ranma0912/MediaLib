@@ -1,0 +1,7 @@
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\test-data\update-tray-test\new\MediaLibTray.exe
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\test-data\update-tray-test\new\MediaLibTray.dll
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\test-data\update-tray-test\new\MediaLibTray.deps.json
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\test-data\update-tray-test\new\MediaLibTray.runtimeconfig.json
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\test-data\update-tray-test\new\MediaLibTray.pdb
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\test-data\update-tray-test\new\System.ServiceProcess.ServiceController.dll
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\test-data\update-tray-test\new\runtimes\win\lib\net10.0\System.ServiceProcess.ServiceController.dll

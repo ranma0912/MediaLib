@@ -1,0 +1,60 @@
+V1.0.20 托盘协同自更新版
+==========================
+
+一、新增
+- 托盘程序参与在线自更新：新增 `TrayUpdateProtocol`（主服务与托盘共用的文件协议）、
+  `TrayUpdateCoordinator`（后端写退出请求/读回执/暂存落盘）、`TrayUpdateFlushService`
+  （每 10 秒检查暂存更新并在托盘退出后应用）。信号目录为
+  `app_data/updates/tray`，后端创建时授予 `BUILTIN\Users` 修改权限，托盘以当前登录
+  用户身份读写。
+- 托盘新增 `TrayUpdateWatcher`：常规托盘模式轮询退出请求，在自身用户会话内拉起
+  独立重启器（等待 `ready.json` → 必要时应用暂存的托盘文件 → 启动新版托盘），
+  写回执后立即退出；`--service-action=` 提权路径不启用。
+- 更新状态新增 `trayState`/`trayMessage`，关于页提示“托盘已同步更新并在用户会话中
+  重启”或“托盘程序已暂存，退出托盘或重新登录后自动生效”。
+
+二、修复
+- 修复 V1.0.19 自更新在托盘运行时覆盖 `MediaLibTray.exe`/`MediaLibTray.dll` 被文件
+  锁定而失败回滚的问题：托盘确认退出后由 helper 直接替换并在用户会话重启；
+  旧版托盘不响应请求时改为暂存托盘文件，避免锁文件。
+- 修复更新状态读取使用大小写敏感反序列化导致前端读不到 helper 写入的
+  `done/failed` 状态（状态读取改为属性名大小写不敏感）。
+- 准备阶段新增托盘文件完整性校验（exe/dll/deps/runtimeconfig 缺失即拒绝更新），
+  避免主服务升级而托盘缺失。
+
+三、变更
+- 发布包内容不变：仍含 `MediaLibTray.exe` 及运行依赖；6 个部署脚本继续取自
+  `deploy/` 母版、无改动；运行依赖不变：.NET 10 ASP.NET Core Runtime（主服务）
+  + .NET 10 Windows Desktop Runtime（托盘），默认监听 `http://0.0.0.0:5080`。
+- 数据库无变更，无新增配置项；自更新仍保留现场 `appsettings.json` 与 `app_data/`，
+  失败自动回滚主服务与托盘程序。
+- 首次从 V1.0.19 升级时，运行中的旧托盘尚不含协同逻辑：主服务升级成功，托盘文件
+  暂存；旧托盘退出（手动退出托盘或重新登录）后由后台服务自动应用，下一个托盘
+  进程即为新版。此后版本均可自动完成托盘替换与重启。
+
+四、升级注意事项
+- 升级前仍须彻底停止旧服务/进程（确认任务管理器无 `MediaLib.exe`，或 Windows
+  服务已停止），再解压覆盖；否则 Windows 文件锁定仍会导致主 DLL 未替换。
+  `app_data` 目录（数据库/密钥/日志/凭据/更新状态）不得删除。
+- 通过应用内自更新升级时无需手工停服：流程会先备份、再替换、最后健康检查；
+  现场配置与数据保留。更新完成后若前端提示重新打开页面，请关闭浏览器标签页后
+  重新打开。
+- 托盘重启器运行在用户登录会话；多用户同时运行托盘时，各会话会各自拉起重启器。
+  服务模式下 helper 仅负责替换文件与重启主服务，托盘重启仍由托盘侧完成。
+
+五、验证记录
+- 后端 `dotnet publish -c Release --self-contained false`（不带 `-r`，禁用
+  SourceLink/CI build）0 警告 0 错误；托盘 `dotnet publish -c Release` 0 警告 0 错误；
+  前端 `npm run build` 通过（22 个 dist 文件）。主 DLL SHA-256=
+  cb057346089d67de3b5cada95db50920ffc5c674de0d8b1393ffa50e01a35b1a。
+- 隔离环境（8050 端口）验证：托盘收到退出请求后写回执并拉起重启器，
+  `relaunch.log` 记录 `ready applied=True staged=False rolledBack=False` 与
+  `new tray started`；主服务/托盘/MediaLib.dll 哈希与新版构建一致；现场
+  `appsettings.json` 的测试标记保留；状态接口可正确读出 `phase=done`、
+  `trayState=updated`。
+- 撤回/回滚路径验证：helper 异常时写入 `rolledBack=true`，托盘保持旧版本，
+  主服务回滚后重新可用；暂存路径（旧托盘未响应）在托盘退出后由后台服务落盘。
+- 发布包验证：两个 zip 文件名、包内 `VERSION.txt`、本说明版本号一致；发布包采用
+  portable publish，主程序与托盘程序均发布，包根目录带 `MediaLibTray.exe`；
+  6 个脚本与 `deploy/` 母版一致；源码包带 `deploy/` 子目录且排除
+  `wwwroot/bin/obj/app_data/node_modules/dist`。

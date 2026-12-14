@@ -17,6 +17,8 @@ const canPrepare = computed(() => update.value.hasUpdate && canConfig.value && !
 const isReady = computed(() => upStatus.value.phase === 'ready')
 const isInProgress = computed(() => ['applying', 'verifying', 'preparing'].includes(upStatus.value.phase))
 const justUpdated = computed(() => upStatus.value.phase === 'done' && upStatus.value.ok)
+const trayPending = computed(() => ['pending', 'staging', 'restarting'].includes(upStatus.value.trayState))
+const trayUpdated = computed(() => upStatus.value.trayState === 'updated')
 
 async function loadStatus() {
   try { upStatus.value = await api.get('/api/system/update/status') } catch { /* 匿名也可读，失败忽略 */ }
@@ -94,6 +96,14 @@ function reloadFrontend() { location.reload() }
       <button class="btn primary" @click="reloadFrontend">立即刷新</button>
     </div>
     <div v-else-if="justUpdated" class="banner ok">更新已完成，当前版本 {{ upStatus.target }}。</div>
+
+    <!-- 托盘协同结果：新版托盘自动重启，或暂存等待托盘退出后生效 -->
+    <div v-if="justUpdated && trayPending" class="update-hint">
+      托盘程序已暂存，{{ upStatus.trayMessage || '退出托盘或重新登录后自动生效。' }}
+    </div>
+    <div v-else-if="justUpdated && trayUpdated" class="update-hint muted">
+      托盘程序已同步更新并在用户会话中重启。
+    </div>
 
     <!-- 更新失败提示 -->
     <div v-if="upStatus.phase === 'failed'" class="banner error">

@@ -1,12 +1,19 @@
 MediaLib 源码包版本标记
 ========================
-版本      : V1.0.19 (在线更新·版本检测版)
+版本      : V1.0.20 (托盘协同自更新版)
 构建日期  : 2026-12-14
 目标框架  : .NET 10 ASP.NET Core Runtime (框架依赖部署)
-版本说明  : docs/release-notes/V1.0.19.txt（历史版本见同目录）
-包文件名  : MediaLib-发布包-V1.0.19.zip / MediaLib-源码包-V1.0.19.zip
+版本说明  : docs/release-notes/V1.0.20.txt（历史版本见同目录）
+包文件名  : MediaLib-发布包-V1.0.20.zip / MediaLib-源码包-V1.0.20.zip
 
 本版新增/修复:
+  V1.0.20: 新增托盘协同自更新(TrayUpdateProtocol/TrayUpdateCoordinator/TrayUpdateFlushService，
+           TrayUpdateWatcher)：托盘收到退出请求后在自身会话拉起重启器并立即退出，helper
+           等待托盘退出后替换托盘文件，重启器依据 ready.json 启动新版托盘；旧托盘未响应时
+           改为暂存托盘文件，托盘退出后由后台服务落盘。修复托盘运行时覆盖被锁定导致更新
+           失败回滚的问题、状态反序列化大小写敏感导致前端读不到 done/failed 的问题；准备
+           阶段校验托盘文件完整性。状态新增 trayState/trayMessage，关于页提示托盘更新结果。
+           数据库无变更，无新增配置项，6 个部署脚本无改动
   V1.0.19: 新增新版本检测(UpdateCheckService，匿名读公开仓库 Release，GitHub releases/latest 优先、
            Gitee releases 回退，Vx.y.z 数字比较，30 分钟缓存/8 秒超时；GET /api/about/update-check?force=1
            返回 current/latest/hasUpdate/releaseUrl 等，异常静默降级；配置 UpdateSource/UpdateRepo；
@@ -75,7 +82,7 @@ MediaLib 源码包版本标记
   V1.0.4 : 文件清单自动刷新、忽略候选移除、设置项中文化、用户改密与保存按钮
   V1.0.3 : 首次登录停留在登录页、TMDB 配置热重载崩溃
 
-DLL 校验: MediaLib.dll  SHA256 以实际包内为准
+DLL 校验: MediaLib.dll  SHA256=866f49dba0c2171459adc02dcf1e899296a7c0f454a55baf274f9b241690f4b7
 
 升级提醒:
   升级前先彻底停止旧服务(确认任务管理器无 MediaLib.exe 或 Windows 服务已停止)，再解压覆盖；

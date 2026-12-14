@@ -17,7 +17,13 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new TrayApplicationContext());
+        var updateWatcher = new TrayUpdateWatcher();
+        updateWatcher.Start();
+        try
+        {
+            Application.Run(new TrayApplicationContext());
+        }
+        finally { updateWatcher.Stop(); }
         return 0;
     }
 }
