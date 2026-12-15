@@ -295,46 +295,56 @@ public sealed class SelfUpdateService
 
     private async Task<UpdatePlan> ResolveLatestAsync()
     {
-        // 版本号从 GitHub/Gitee 任一 Release 接口获取（小请求均可达）；
-        // 下载地址按 Gitee → GitHub 排序：Gitee 附件国内直连 17MB 约 8 秒，GitHub 直连极慢仅作兜底。
+        // 版本解析与下载分离：从 GitHub/Gitee 的 /releases/latest 收集候选并按版本号取最大，
+        // 不依赖列表返回顺序（Gitee /releases 按创建时间升序，首项是最旧版本，曾导致取到 V1.0.18 而短路）。
+        // 下载仍 Gitee 优先（国内直连快）、GitHub 兜底。
         var client = _httpFactory.CreateClient();
         client.DefaultRequestHeaders.UserAgent.ParseAdd("MediaLib-SelfUpdate/1.0");
+        var candidates = new List<(string Tag, string Name)>();
 
-        string tag = "", name = "";
-        // Gitee 优先（国内直连稳定）；失败再试 GitHub。各自独立超时，避免单源拖垮整体。
-        try
-        {
-            using var ctsGt = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            var gt = await client.GetAsync($"https://gitee.com/api/v5/repos/{Repo}/releases", ctsGt.Token);
-            if (gt.IsSuccessStatusCode)
-            {
-                using var doc = JsonDocument.Parse(await gt.Content.ReadAsStringAsync(ctsGt.Token));
-                foreach (var rel in doc.RootElement.EnumerateArray())
-                {
-                    var t = GetStr(rel, "tag_name");
-                    if (string.IsNullOrEmpty(t)) continue;
-                    tag = t; name = GetStr(rel, "name"); break;
-                }
-            }
-        }
-        catch { /* 回退 GitHub */ }
-
-        if (string.IsNullOrEmpty(tag))
+        async Task CollectLatestAsync(string url)
         {
             try
             {
-                using var ctsGh = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                var gh = await client.GetAsync($"https://api.github.com/repos/{Repo}/releases/latest", ctsGh.Token);
-                if (gh.IsSuccessStatusCode)
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var resp = await client.GetAsync(url, cts.Token);
+                if (!resp.IsSuccessStatusCode) return;
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cts.Token));
+                var t = GetStr(doc.RootElement, "tag_name");
+                if (!string.IsNullOrEmpty(t)) candidates.Add((t, GetStr(doc.RootElement, "name")));
+            }
+            catch { /* 单源失败不影响另一源 */ }
+        }
+
+        await CollectLatestAsync($"https://gitee.com/api/v5/repos/{Repo}/releases/latest");
+        await CollectLatestAsync($"https://api.github.com/repos/{Repo}/releases/latest");
+
+        // 两源 latest 都不可用时，退回 Gitee 列表遍历全部条目（仍按版本号取最大，不信返回顺序）。
+        if (candidates.Count == 0)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var resp = await client.GetAsync($"https://gitee.com/api/v5/repos/{Repo}/releases", cts.Token);
+                if (resp.IsSuccessStatusCode)
                 {
-                    using var doc = JsonDocument.Parse(await gh.Content.ReadAsStringAsync(ctsGh.Token));
-                    tag = GetStr(doc.RootElement, "tag_name");
-                    name = GetStr(doc.RootElement, "name");
+                    using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cts.Token));
+                    foreach (var rel in doc.RootElement.EnumerateArray())
+                    {
+                        var t = GetStr(rel, "tag_name");
+                        if (!string.IsNullOrEmpty(t)) candidates.Add((t, GetStr(rel, "name")));
+                    }
                 }
             }
             catch { /* 最终返回 null */ }
         }
-        if (string.IsNullOrEmpty(tag)) return null;
+        if (candidates.Count == 0) return null;
+
+        var best = candidates
+            .OrderByDescending(x => TryParse(x.Tag, out var v) ? v : (-1, -1, -1))
+            .First();
+        var tag = best.Tag;
+        var name = best.Name;
 
         var giteeUrl = $"https://gitee.com/{Repo}/releases/download/{Uri.EscapeDataString(tag)}/MediaLib-Release-{tag}.zip";
         var githubUrl = $"https://github.com/{Repo}/releases/download/{Uri.EscapeDataString(tag)}/MediaLib-Release-{tag}.zip";

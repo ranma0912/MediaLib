@@ -1,0 +1,55 @@
+V1.0.22 自更新版本解析修复版
+============================
+
+一、新增
+- 自更新版本解析新增双源候选合并：同时读取 Gitee 与 GitHub 的 `/releases/latest`，
+  按版本号取最大者作为更新目标；两源 latest 均不可用时，退回 Gitee `/releases` 列表
+  遍历全部条目并同样按版本号取最大，不再依赖接口返回顺序。
+- 关于页新增「准备结果为空」提示：自更新准备阶段返回 idle 且带说明时，界面显示该说明，
+  避免点击「下载更新」后无任何可见反馈。
+
+二、修复
+- 修复点击「下载更新」无反应、应用未开始下载的问题。根因：自更新 `ResolveLatestAsync`
+  取 Gitee `/releases` 列表第一项当最新版本，而该接口按创建时间升序返回，
+  实际取到最旧的 V1.0.18；`PrepareAsync` 版本比较发现低于当前 V1.0.20 后直接返回
+  「当前已是最新版本」(idle)，未进入下载，前端又只处理 failed 状态，因此界面无变化。
+- 修复自更新版本检测与实际准备解析结果不一致：检测走 GitHub `/releases/latest`
+  正确显示 V1.0.21，但准备走 Gitee 列表首项拿到 V1.0.18，导致「提示有新版本却下不下来」。
+
+三、变更
+- `SelfUpdateService.ResolveLatestAsync` 由「Gitee 优先、失败回退 GitHub」改为
+  「Gitee/GitHub latest 双源收集 + 版本号取最大 + 列表兜底」。
+- 下载链路不变：仍 Gitee 附件优先（国内直连快）、GitHub 兜底；发布包结构/版本校验、
+  备份回滚、托盘协同、现场配置与 app_data 保留策略均不变。
+- 无数据库变更；无新增配置项；6 个部署脚本无改动；依赖与部署方式不变
+  （.NET 10 ASP.NET Core Runtime 主服务 + .NET 10 Windows Desktop Runtime 托盘，
+  默认 `http://0.0.0.0:5080`）。
+
+四、升级注意事项
+- 本次修复只改源码，随整包升级交付；生产环境禁止单独替换 DLL 热修复。
+- 升级前须彻底停止旧服务/进程再解压覆盖，否则 Windows 文件锁定会导致主 DLL 未替换；
+  `app_data` 目录不得删除。
+- 通过应用内自更新升级时：本版修复后点击「下载更新」会真正下载并校验发布包，
+  进入「等待安装」后点击「立即安装并重启」完成升级；现场 `appsettings.json` 与
+  `app_data/` 保留，失败自动回滚。首次点击若来源接口短暂不可达，稍后重试即可。
+- 本版前端 About 页有变化，更新完成后若界面未刷新，请关闭浏览器标签页后重新打开。
+
+五、验证记录
+- 后端 `dotnet build` 0 警告 0 错误；`dotnet publish -c Release --self-contained false`
+  （不带 `-r`，禁用 SourceLink/CI build）0 错误；托盘 `dotnet publish -c Release` 0 错误；
+  前端 `npm run build` 通过（20 个 dist 文件）。主 DLL SHA-256=
+  7b628e6816d69a42530d1c67ffad6fefdb66d1176cedc9da2390aed890b90f67。
+- Gitee `/releases` 实测返回顺序为 V1.0.18/19/20/21（升序，首项为最旧），
+  Gitee 与 GitHub `/releases/latest` 均返回 V1.0.21。
+- 隔离环境（8050 端口）以 V1.0.20 版本标记的测试库验证：调用
+  `POST /api/system/update/prepare` 耗时 9.3 秒，返回 `phase=ready`、
+  `current=V1.0.20`、`target=V1.0.21`、`message=已下载并校验 V1.0.21（16MB），等待安装`，
+  下载来源为 Gitee 附件；`app_data/updates/pending/release.zip` 落盘 17MB。
+  对照修复前同一环境返回 `phase=idle`、`target=V1.0.18`、未产生下载文件。
+  测试结束 8050 已释放、测试目录已清理。
+- wwwroot 从干净 `web/dist` 重建四处（publish/wwwroot、源码 wwwroot、bin wwwroot、
+  发布暂存 wwwroot）各 60 文件（20×3，含 .br/.gz），逐个校验 gz 解压与源文件一致，
+  无旧 chunk 残留；index.html 引用的 `index-B-FFcKnT.js` / `index-C4mMf0sP.css` 均存在。
+- 发布包验证：两个 zip 文件名、包内 `VERSION.txt`、本说明版本号一致；发布包采用 portable publish，
+  主程序与托盘程序均发布，包根目录带 `MediaLibTray.exe`；6 个脚本与 `deploy/` 母版一致；
+  源码包带 `deploy/` 子目录且排除 `wwwroot/bin/obj/app_data/node_modules/dist`。
