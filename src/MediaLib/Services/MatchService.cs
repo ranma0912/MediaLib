@@ -162,7 +162,7 @@ public sealed class MatchService
             if (edits.TryGetValue("overview", out var o)) rec = rec with { Overview = o };
         }
         var fileId = Convert.ToInt64(row["media_file_id"]);
-        // 节点守卫：仅 Pending 节点可确认匹配为 Confirmed。跨节点确认（如已预演/已整理文件）拒绝。
+        // 节点守卫：仅 Pending 节点可确认匹配为 Confirmed。跨节点确认（如已整理文件）拒绝。
         var advanced = await _db.ExecuteAsync(
             "UPDATE media_files SET flow_stage='Confirmed',updated_at=$p0 WHERE id=$p1 AND flow_stage='Pending'",
             Db.NowText(), fileId);
@@ -209,61 +209,6 @@ public sealed class MatchService
             await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'跳过入库',$p1,'成功',$p2)",
                 user, string.Join(",", distinct), Db.NowText());
         return count;
-    }
-
-    /// <summary>
-    /// 匹配回退（逐级）：把选中的 Confirmed 节点文件退回 Pending 节点。
-    /// 清除 Selected 匹配记录与作品关联并刷新 FTS；作品档案本身保留为历史，不删除。
-    /// 仅处理 flow_stage='Confirmed' 的文件；Planned/Organized 节点须先逐级回退到 Confirmed。
-    /// </summary>
-    public async Task<object> RollbackToPendingAsync(List<long> fileIds, string user)
-    {
-        if (fileIds == null || fileIds.Count == 0) return new { rolledBack = 0, skipped = 0, requested = 0 };
-        var distinct = fileIds.Distinct().ToList();
-        var now = Db.NowText();
-        var rolledBack = new List<long>();
-        var skipped = new List<object>();
-        await using var conn = _db.Open();
-        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
-        try
-        {
-            foreach (var id in distinct)
-            {
-                var row = await _db.FirstCoreAsync(conn, tx, "SELECT flow_stage,match_state FROM media_files WHERE id=$p0", id);
-                if (row == null) { skipped.Add(new { fileId = id, reason = "文件不存在" }); continue; }
-                var stage = row["flow_stage"] as string ?? FlowService.Pending;
-                var matchState = row["match_state"] as string ?? "";
-                if (stage != FlowService.Confirmed)
-                {
-                    var hint = stage == FlowService.Planned ? "请先从预演节点回退到已确认" :
-                               stage == FlowService.Organized ? "请先从已整理节点逐级回退" : $"当前节点 {stage}";
-                    skipped.Add(new { fileId = id, reason = $"{hint}，仅已确认节点可回退至待办" });
-                    continue;
-                }
-
-                // 断开作品关联并重置匹配记录：Selected → Candidate，清 user 标记；其余记录回到 Candidate 供重新检索。
-                await _db.ExecuteCoreAsync(conn, tx,
-                    "UPDATE match_records SET work_id=NULL,state='Candidate',user_confirmed=0,user_edited=0 WHERE media_file_id=$p0 AND state='Selected'", id);
-                await _db.ExecuteCoreAsync(conn, tx,
-                    "UPDATE match_records SET work_id=NULL,state='Candidate' WHERE media_file_id=$p0 AND state IN ('Ignored','Conflict')", id);
-                // 节点守卫回退：Confirmed → Pending，同时复位匹配状态标记
-                var n = await _db.ExecuteCoreAsync(conn, tx,
-                    "UPDATE media_files SET match_state='Pending',flow_stage='Pending',updated_at=$p0 WHERE id=$p1 AND flow_stage='Confirmed'", now, id);
-                if (n <= 0) { skipped.Add(new { fileId = id, reason = "节点已被并发改动，跳过" }); continue; }
-                rolledBack.Add(id);
-            }
-            await tx.CommitAsync();
-        }
-        catch { await tx.RollbackAsync(); throw; }
-
-        if (rolledBack.Count > 0)
-        {
-            // FTS 聚合依赖 Selected 记录；关联清除后重建这些文件的索引，避免命中已撤销的作品信息。
-            await _catalog.RefreshFtsAsync(rolledBack);
-            await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'匹配回退',$p1,'成功',$p2)",
-                user, string.Join(",", rolledBack), Db.NowText());
-        }
-        return new { rolledBack = rolledBack.Count, skipped = skipped.Count, requested = distinct.Count, skippedDetail = skipped };
     }
 
     private static long CandidateRecordId(object candidate)

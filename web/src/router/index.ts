@@ -9,9 +9,7 @@ const routes = [
   { path: '/files', name: 'files', component: () => import('../views/Files.vue'), meta: { title: 'P-03/P-05 文件详情与清单', permission: 'view' } },
   // 作品档案已合并进媒体检索：旧 /works 链接重定向到检索页，行点击弹出档案详情。
   { path: '/works', redirect: '/search' },
-  { path: '/matches', name: 'matches', component: () => import('../views/Matches.vue'), meta: { title: 'P-06 匹配待办', permission: 'match' } },
-  { path: '/plans', name: 'plans', component: () => import('../views/Plans.vue'), meta: { title: 'P-08 重整理预演', permission: 'view' } },
-  { path: '/batches', name: 'batches', component: () => import('../views/Batches.vue'), meta: { title: 'P-09 执行与操作批次', permission: 'view' } },
+  { path: '/matches', name: 'matches', component: () => import('../views/Matches.vue'), meta: { title: 'P-06 匹配待办与直接整理', permission: 'match' } },
   { path: '/tasks', name: 'tasks', component: () => import('../views/Tasks.vue'), meta: { title: 'P-11 任务队列', permission: 'view' } },
   { path: '/watch', name: 'watch', component: () => import('../views/Watch.vue'), meta: { title: 'P-10/P-14 监控事件与健康', permission: 'view' } },
   { path: '/logs', name: 'logs', component: () => import('../views/Logs.vue'), meta: { title: 'P-12 日志与错误中心', permission: 'view' } },

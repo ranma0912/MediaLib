@@ -436,7 +436,7 @@ public static class Api
         });
         app.MapPost("/api/matches/auto", async (HttpContext ctx, AutoMatchQueue auto) =>
         {
-            // 全自动链路会在确认后直接物理落盘（建预演+建批次+执行整理），因此需要 match + organize 双权限，
+            // 全自动链路会在确认后直接物理落盘（渲染路径+冲突校验+执行整理），因此需要 match + organize 双权限，
             // 避免把物理整理能力下放给仅有匹配权限的账号。
             ctx.Require("match");
             ctx.Require("organize");
@@ -483,32 +483,33 @@ public static class Api
             var skipped = await matches.SkipFilesAsync(ids, ctx.User.Identity.Name);
             return Ok(new { skipped, requested = ids.Count }, ctx);
         });
-        // 流程节点概览：各节点文件数（节点互斥，合计为全部文件）
+        // 流程节点概览：三段式（Pending→Confirmed→Organized）+ 跳过旁支，节点互斥，合计为全部文件
         app.MapGet("/api/flow/stages", async (HttpContext ctx, Db db) =>
         {
             ctx.Require("view");
             var rows = await db.QueryAsync(@"SELECT flow_stage AS stage,COUNT(*) AS count FROM media_files GROUP BY flow_stage");
             var counts = rows.ToDictionary(r => (string)r["stage"], r => Convert.ToInt64(r["count"]));
-            object C(string s) => counts.TryGetValue(s, out var v) ? v : 0L;
+            long C(string s) => counts.TryGetValue(s, out var v) ? v : 0L;
+            // 历史库残留的 Planned 记录计入已确认（启动时已归位，此处兜底展示）
+            var confirmedCount = C(FlowService.Confirmed) + C(FlowService.Planned);
             return Ok(new
             {
                 stages = new[]
                 {
                     new { key = FlowService.Pending, label = "匹配待办", count = C(FlowService.Pending) },
-                    new { key = FlowService.Confirmed, label = "已确认", count = C(FlowService.Confirmed) },
-                    new { key = FlowService.Planned, label = "预演中", count = C(FlowService.Planned) },
+                    new { key = FlowService.Confirmed, label = "已确认", count = confirmedCount },
                     new { key = FlowService.Organized, label = "已整理", count = C(FlowService.Organized) },
                     new { key = FlowService.Skipped, label = "已跳过", count = C(FlowService.Skipped) }
                 }
             }, ctx);
         });
-        // 按节点列出文件（含命中片名/预演目标路径），供逐节点展示与逐级回退
+        // 按节点列出文件（含命中片名），供逐节点展示
         app.MapGet("/api/flow/files", async (HttpContext ctx, FlowService flow) =>
         {
             ctx.Require("view");
             return Ok(await flow.ListStageAsync(Q(ctx, "stage", FlowService.Pending), Qi(ctx, "page", 1), Qi(ctx, "size", 50)), ctx);
         });
-        // 已确认待回退文件列表（未整理），供匹配回退勾选
+        // 已确认待整理文件列表（未整理），供匹配页直接整理勾选
         app.MapGet("/api/matches/confirmed", async (HttpContext ctx, Db db) =>
         {
             ctx.Require("view");
@@ -517,14 +518,6 @@ public static class Api
                  WHERE m.media_file_id=f.id AND m.state='Selected' LIMIT 1) hit_title
                 FROM media_files f WHERE f.match_state='Confirmed' AND COALESCE(f.organize_state,'None')<>'Organized'
                 ORDER BY f.id"), ctx);
-        });
-        // 匹配回退：把选中的已确认文件退回待办（清除 Selected 关联与作品关联）
-        app.MapPost("/api/matches/rollback", async (HttpContext ctx, MatchService matches) =>
-        {
-            ctx.Require("match");
-            var b = await Body(ctx);
-            var ids = Ls(b, "fileIds");
-            return Ok(await matches.RollbackToPendingAsync(ids, ctx.User.Identity.Name), ctx);
         });
         app.MapPost("/api/matches/{id:long}/retry", async (long id, HttpContext ctx, Db db, MatchService matches, ConfigService cfg) =>
         {
@@ -557,82 +550,23 @@ public static class Api
                 set = await db.FirstAsync("SELECT * FROM plan_sets WHERE id=$p0", id)
             }, ctx);
         });
-        app.MapPost("/api/plans", async (HttpContext ctx, PlanService plans, WatchService watch) =>
-        {
-            ctx.Require("view");
-            var b = await Body(ctx);
-            var plan = await plans.CreateAsync(Ls(b, "fileIds"), S(b, "strategy"), S(b, "template"), S(b, "trigger", "manual"), ctx.RequestAborted);
-            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(plan));
-            watch.Suppress(doc.RootElement.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("targetPath").GetString()!));
-            return Ok(plan, ctx);
-        });
-        app.MapPatch("/api/plans/{id:long}/items", async (long id, HttpContext ctx, PlanService plans) =>
-        {
-            ctx.Require("organize");
-            var b = await Body(ctx);
-            await plans.ExcludeAsync(L(b, "planId"), B(b, "excluded", true));
-            return Ok(new { updated = true }, ctx);
-        });
-        // 逐级回退（Planned → Confirmed）：把预演节点文件退回已确认节点，清除其 Draft 预演条目，同步执行
-        app.MapPost("/api/plans/rollback-to-confirmed", async (HttpContext ctx, PlanService plans) =>
+        // 直接整理：已确认文件渲染路径 → 冲突校验 → 执行互斥落盘，不经预演/批次确认，无回退。
+        // 入队异步执行，HTTP 立即返回 taskId；进度经 SignalR 推送，可用 /api/tasks 轮询。
+        app.MapPost("/api/organize/direct", async (HttpContext ctx, TaskQueue queue, OrganizeService organize) =>
         {
             ctx.Require("organize");
             var b = await Body(ctx);
             var ids = Ls(b, "fileIds");
             if (ids.Count == 0) throw new AppException("E-PATH", "fileIds 不能为空", 400);
-            return Ok(await plans.RollbackPlannedToConfirmedAsync(ids, ctx.User.Identity.Name), ctx);
-        });
-        // 逐级回退（Organized → Planned）：撤销物理整理、回退到预演节点，异步执行并抑制自触发扫描
-        app.MapPost("/api/plans/rollback", async (HttpContext ctx, Db db, ReorganizeService reorganize, TaskQueue queue, WatchService watch) =>
-        {
-            ctx.Require("organize");
-            var b = await Body(ctx);
-            var ids = Ls(b, "fileIds");
-            if (ids.Count == 0) throw new AppException("E-PATH", "fileIds 不能为空", 400);
-            // 抑制源路径与目标路径，避免回退触发 watcher 重新入库
-            var paths = new List<string>();
-            foreach (var id in ids)
-            {
-                var row = await db.FirstAsync("SELECT path FROM media_files WHERE id=$p0", id);
-                if (row != null) paths.Add((string)row["path"]);
-            }
-            var batches = await db.QueryAsync("SELECT before_after_snapshot FROM operation_batches WHERE state IN ('Done','PartiallyCompleted')");
-            foreach (var bt in batches)
-            {
-                var raw = bt["before_after_snapshot"] as string;
-                if (string.IsNullOrWhiteSpace(raw)) continue;
-                try
-                {
-                    using var d = JsonDocument.Parse(raw);
-                    foreach (var it in d.RootElement.EnumerateArray())
-                    {
-                        if (!ids.Contains(it.TryGetProperty("mediaFileId", out var m) && m.TryGetInt64(out var mv) ? mv : 0)) continue;
-                        if (it.TryGetProperty("before", out var bf) && bf.ValueKind == JsonValueKind.String) paths.Add(bf.GetString()!);
-                        if (it.TryGetProperty("after", out var af) && af.ValueKind == JsonValueKind.String) paths.Add(af.GetString()!);
-                    }
-                }
-                catch { /* 快照损坏时跳过，回退方法内亦有兜底 */ }
-            }
-            watch.Suppress(paths);
-            // 任务异步执行时 HttpContext 已释放，用户名必须在请求内取出再捕获
+            if (ids.Count > 10000) throw new AppException("E-PATH", "单次整理最多 10000 个文件", 400);
+            var strategy = S(b, "strategy");
             var user = ctx.User.Identity.Name;
-            var taskId = await queue.EnqueueAsync("Rollback", (c, ct) => reorganize.RollbackFilesToPendingAsync(ids, user, ct), user, string.Join(",", ids));
+            var taskId = await queue.EnqueueAsync("Reorganize",
+                (c, ct) => organize.OrganizeDirectAsync(ids, strategy, "manual", user, c, ct), user, string.Join(",", ids));
             return Ok(new { taskId, requested = ids.Count }, ctx);
         });
 
-        app.MapPost("/api/plans/{id:long}/confirm", async (long id, HttpContext ctx, PlanService plans, TaskQueue queue, ReorganizeService reorganize, WatchService watch, Db db) =>
-        {
-            ctx.Require("organize");
-            var b = await Body(ctx);
-            var result = await plans.ConfirmAsync(id, ctx.User.Identity.Name);
-            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(result));
-            var batchId = doc.RootElement.GetProperty("batchId").GetInt64();
-            var rows = await db.QueryAsync("SELECT target_path FROM reorganize_plans WHERE batch_id=$p0", batchId);
-            watch.Suppress(rows.Select(r => (string)r["target_path"]));
-            var taskId = await queue.EnqueueAsync("Reorganize", (c, ct) => reorganize.ExecuteAsync(batchId, c, ct), ctx.User.Identity.Name, batchId.ToString());
-            return Ok(new { batchId, taskId, autoExecute = B(b, "autoExecute", true) }, ctx);
-        });
-
+        // 批次历史只读查询（保留供审计/追溯；不再有撤销与重试入口）
         app.MapGet("/api/batches", async (HttpContext ctx, Db db) =>
         {
             ctx.Require("view");
@@ -646,19 +580,6 @@ public static class Api
                 batch = await db.FirstAsync("SELECT * FROM operation_batches WHERE id=$p0", id),
                 items = await db.QueryAsync("SELECT * FROM reorganize_plans WHERE batch_id=$p0", id)
             }, ctx);
-        });
-        app.MapPost("/api/batches/{id:long}/revoke", async (long id, HttpContext ctx, TaskQueue queue, ReorganizeService reorganize, AuthService auth) =>
-        {
-            ctx.Require("organize");
-            var taskId = await queue.EnqueueAsync("Revoke", (c, ct) => reorganize.RevokeAsync(id, c, ct), ctx.User.Identity.Name, id.ToString());
-            await auth.AuditAsync(ctx, "批次撤销", id.ToString(), "已入队");
-            return Ok(new { taskId }, ctx);
-        });
-        app.MapPost("/api/batches/{id:long}/retry", async (long id, HttpContext ctx, TaskQueue queue, ReorganizeService reorganize) =>
-        {
-            ctx.Require("organize");
-            var taskId = await queue.EnqueueAsync("Reorganize", (c, ct) => reorganize.ExecuteAsync(id, c, ct), ctx.User.Identity.Name, id.ToString());
-            return Ok(new { taskId }, ctx);
         });
 
         app.MapGet("/api/tasks", async (HttpContext ctx, TaskQueue queue) =>

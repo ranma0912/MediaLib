@@ -18,9 +18,14 @@ const autoStage = computed(() => liveProgress.value?.stage ?? autoStatus.value?.
 const autoProcessed = computed(() => liveProgress.value?.processed ?? 0)
 const autoTotal = computed(() => liveProgress.value?.total ?? 0)
 const selected = ref<Set<number>>(new Set()), skipping = ref(false)
-// 已确认文件回退
-const confirmed = ref<any[]>([]), confirmedSelected = ref<Set<number>>(new Set()), rollingBack = ref(false)
+// 已确认文件 → 直接整理（无预演、无批次确认、无回退）
+const confirmed = ref<any[]>([]), confirmedSelected = ref<Set<number>>(new Set()), organizing = ref(false)
 const confirmedPaging = usePaging(confirmed)
+const orgTaskId = ref(''), orgStatus = ref<any>(null), orgPollTimer = ref<any>(null)
+const orgLive = computed(() => orgTaskId.value ? store.progress[orgTaskId.value] : null)
+const orgPercent = computed(() => orgLive.value?.percent ?? orgStatus.value?.progress ?? 0)
+const orgStage = computed(() => orgLive.value?.stage ?? orgStatus.value?.stage ?? '')
+const orgRunning = computed(() => !!orgTaskId.value && (!orgStatus.value || !['Completed','Canceling','Failed'].includes(orgStatus.value.state)))
 
 function toggleSelected(id: number, checked: boolean) {
   const next = new Set(selected.value)
@@ -61,19 +66,38 @@ function toggleAllConfirmed(checked: boolean) {
 }
 const allConfirmedSelected = () => confirmedPaging.paged.value.length > 0 && confirmedPaging.paged.value.every((f: any) => confirmedSelected.value.has(f.id))
 const someConfirmedSelected = () => confirmedPaging.paged.value.some((f: any) => confirmedSelected.value.has(f.id))
-async function rollbackConfirmed() {
+async function organizeDirect() {
   const ids = [...confirmedSelected.value]
-  if (!ids.length) return store.notify('请先选择要回退的已确认文件')
-  if (!window.confirm(`确定将选中的 ${ids.length} 个已确认文件退回匹配待办吗？将清除其匹配与作品关联，可重新检索匹配。`)) return
-  rollingBack.value = true
+  if (!ids.length) return store.notify('请先选择要整理的已确认文件')
+  if (!store.can('organize')) return store.notify('当前角色无整理权限')
+  if (!window.confirm(`确定直接整理选中的 ${ids.length} 个文件吗？将按命名模板生成目标路径并立即落盘，此操作不可撤销。`)) return
+  organizing.value = true
   try {
-    const r = await api.post('/api/matches/rollback', { fileIds: ids })
-    store.notify(`已回退 ${r.rolledBack} 个文件至待办${r.skipped ? `，跳过 ${r.skipped} 个` : ''}`)
+    const r = await api.post('/api/organize/direct', { fileIds: ids })
+    orgTaskId.value = r.taskId; orgStatus.value = null
+    store.notify(r.requested ? `已提交 ${r.requested} 个文件的整理任务` : '整理任务已提交')
     confirmedSelected.value = new Set()
-    if (currentFile.value && ids.includes(currentFile.value.id)) { currentFile.value = null; candidates.value = [] }
-    await load()
-  } catch (e) { store.error(e) } finally { rollingBack.value = false }
+    await pollOrgStatus()
+    startOrgPoll()
+  } catch (e) { store.error(e) } finally { organizing.value = false }
 }
+async function pollOrgStatus() {
+  if (!orgTaskId.value) return
+  try {
+    const s = await api.get(`/api/tasks?state=&size=100000`)
+    const t = (s.items || s).find((x: any) => x.id === orgTaskId.value)
+    if (t) {
+      orgStatus.value = t
+      if (['Completed','Canceling','Failed'].includes(t.state)) {
+        stopOrgPoll()
+        store.notify(t.state === 'Completed' ? '整理任务完成' : `整理任务${t.state === 'Failed' ? '失败' : '已取消'}`)
+        await load()
+      }
+    }
+  } catch { /* 轮询失败不打断 */ }
+}
+function startOrgPoll() { stopOrgPoll(); orgPollTimer.value = setInterval(pollOrgStatus, 1500) }
+function stopOrgPoll() { if (orgPollTimer.value) { clearInterval(orgPollTimer.value); orgPollTimer.value = null } }
 async function skipFiles(ids: number[]) {
   if (!ids.length) return store.notify('请先选择要跳过的文件')
   if (!window.confirm(`确定跳过选中的 ${ids.length} 个文件吗？跳过后将不做入库，并从待办列表移除。`)) return
@@ -159,7 +183,7 @@ async function cancelAuto() {
   catch (e) { store.error(e) }
 }
 onMounted(load)
-onUnmounted(stopAutoPoll)
+onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
 </script>
 <template>
   <div>
@@ -174,7 +198,7 @@ onUnmounted(stopAutoPoll)
           </button>
         </div>
       </div>
-      <div class="small muted">对所有待办文件逐个检索媒体信息；仅当检索结果唯一时自动确认入库，并立即按作品类型自动完成预演与整理落盘，无需再次确认。多候选或无结果仍保留在此页供人工处理，整理冲突/失败的文件留在原节点（已确认/预演中）供人工处理。只有物理落盘成功的记录才进入「已整理」列表。需要 match 与 organize 双权限；任务在独立后台队列执行，可离开此页。</div>
+      <div class="small muted">对所有待办文件逐个检索媒体信息；仅当检索结果唯一时自动确认入库，并立即按作品类型直接整理落盘，无需预演或批次确认。多候选或无结果仍保留在此页供人工处理，整理冲突/失败的文件留在已确认节点供人工处理。只有物理落盘成功的记录才进入「已整理」列表。需要 match 与 organize 双权限；任务在独立后台队列执行，可离开此页。</div>
       <div v-if="autoRunning || (autoStatus && autoStatus.state === 'Completed')" style="margin-top:10px">
         <div class="small" style="display:flex;justify-content:space-between;margin-bottom:4px">
           <span>{{ autoStage || '正在启动…' }}</span>
@@ -245,13 +269,21 @@ onUnmounted(stopAutoPoll)
     </div>
     <div class="card" style="margin-top:16px">
       <div class="card-head">
-        <h3>已确认节点 · 回退至待办</h3>
-        <button class="btn" :disabled="rollingBack || !store.can('match')" @click="rollbackConfirmed">
-          {{ rollingBack ? '回退中…' : `回退所选 (${confirmedSelected.size})` }}
+        <h3>已确认节点 · 直接整理</h3>
+        <button class="btn primary" :disabled="organizing || orgRunning || !confirmedSelected.size || !store.can('organize')" @click="organizeDirect">
+          {{ (organizing || orgRunning) ? '整理中…' : `直接整理所选 (${confirmedSelected.size})` }}
         </button>
       </div>
-      <div class="small muted" style="margin-bottom:8px">流程按「待办 → 已确认 → 预演中 → 已整理」逐级推进、逐级回退，同一文件同时只在一个节点。此处将「已确认」节点的文件退回「待办」，清除匹配与作品关联后可重新检索。已预演/已整理文件请到「重整理预演」页逐级回退。</div>
-      <div v-if="!confirmed.length" class="empty">没有可回退的已确认文件。</div>
+      <div class="small muted" style="margin-bottom:8px">流程为「待办 → 已确认 → 已整理」三段，无预演与批次确认，落盘后不可撤销。勾选已确认文件后按命名模板生成目标路径并立即落盘；冲突（目标已存在/策略不满足）与失败的文件留在已确认节点，可修正后重试。整理在后台队列执行，可离开此页。</div>
+      <div v-if="orgRunning || orgStatus" style="margin:8px 0">
+        <div class="small" style="display:flex;justify-content:space-between;margin-bottom:4px">
+          <span>{{ orgStage || '正在启动…' }}</span><span class="muted">{{ orgPercent }}%</span>
+        </div>
+        <div style="height:10px;border-radius:6px;background:var(--line);overflow:hidden">
+          <div :style="{ height:'100%', width:orgPercent + '%', background:'var(--accent)', transition:'width .3s' }"></div>
+        </div>
+      </div>
+      <div v-if="!confirmed.length" class="empty">没有待整理的已确认文件。</div>
       <table v-else><thead><tr>
         <th style="width:34px"><input type="checkbox" :checked="allConfirmedSelected()" :indeterminate.prop="someConfirmedSelected() && !allConfirmedSelected()" @change="toggleAllConfirmed(($event.target as HTMLInputElement).checked)" title="全选/取消本页" /></th>
         <th>ID</th><th>路径</th><th>命中片名</th><th>状态</th>
