@@ -216,7 +216,7 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
     <div class="grid c2">
       <div class="card">
         <div class="card-head">
-          <h3>待处理文件</h3>
+          <h3>待确认列表</h3>
           <div class="toolbar">
             <button class="btn" @click="load">刷新</button>
             <button class="btn" :disabled="!selected.size || skipping || !store.can('match')" @click="skipSelected">
@@ -269,7 +269,7 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
     </div>
     <div class="card" style="margin-top:16px">
       <div class="card-head">
-        <h3>已确认节点 · 直接整理</h3>
+        <h3>待整理列表</h3>
         <button class="btn primary" :disabled="organizing || orgRunning || !confirmedSelected.size || !store.can('organize')" @click="organizeDirect">
           {{ (organizing || orgRunning) ? '整理中…' : `直接整理所选 (${confirmedSelected.size})` }}
         </button>

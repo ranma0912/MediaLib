@@ -16,7 +16,7 @@ const groups = [
     { path: '/files', label: '文件清单', icon: '▤' }
   ] },
   { name: '匹配与整理', items: [
-    { path: '/matches', label: '匹配待办', icon: '◎', permission: 'match' }
+    { path: '/matches', label: '待办文件', icon: '◎', permission: 'match' }
   ] },
   { name: '任务与运维', items: [
     { path: '/tasks', label: '任务队列', icon: '⧖' },
