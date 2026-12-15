@@ -1,0 +1,47 @@
+V1.0.23 列表文案调整版
+======================
+
+一、新增
+- 无。
+
+二、修复
+- 无。（本次不含功能与缺陷修复；匹配页「已确认列表显示行数」经取证确认为分页器
+  总数与相邻表格区域的视觉误读，表格实际渲染行数由本地分页固定为每页 30 行，
+  源码/构建产物/生产数据三方证据一致，无需改动，详见验证记录。）
+
+三、变更
+- 匹配与整理菜单文案：「匹配待办」改为「待办文件」。
+- 匹配页待确认表格标题：「待处理文件」改为「待确认列表」。
+- 匹配页已确认表格标题：「已确认节点 · 直接整理」改为「待整理列表」。
+- 仅界面显示文案变更，路由、权限、接口与业务逻辑均不变；三处新文案随前端
+  chunk 重建进入 web/dist 并同步到四处 wwwroot。
+
+四、升级注意事项
+- 本次仅前端文案变化，后端未改动，随整包升级交付；生产环境禁止单独替换
+  DLL 热修复。
+- 升级前须彻底停止旧服务/进程再解压覆盖，否则 Windows 文件锁定会导致主 DLL
+  未替换；`app_data` 目录不得删除。
+- 更新完成后若浏览器仍显示旧文案，请关闭浏览器标签页后重新打开（避免缓存的
+  旧 JS chunk）；发布包内 index.html 已引用新的前端入口。
+- 依赖与部署方式不变（.NET 10 ASP.NET Core Runtime 主服务 + .NET 10 Windows
+  Desktop Runtime 托盘，默认 `http://0.0.0.0:5080`）；无数据库变更、无新增
+  配置项、6 个部署脚本无改动。
+
+五、验证记录
+- 后端源码本次无改动，主 DLL 与 V1.0.22 一致，SHA-256=
+  7b628e6816d69a42530d1c67ffad6fefdb66d1176cedc9da2390aed890b90f67。
+- 前端 `npm run build` 通过；新 chunk `Matches-B06WeC5s.js` 含「待确认列表」1 处、
+  「待整理列表」1 处，新入口 `index-DGdweq4N.js` 含「待办文件」1 处，均无旧标题
+  「待处理文件」「已确认节点 · 直接整理」作为表格标题残留。
+- 四处 wwwroot（源码 wwwroot、bin wwwroot、publish/wwwroot、发布暂存 wwwroot）
+  与 web/dist 的 index.html 入口一致引用 `index-DGdweq4N.js`，新文案同步到位。
+- 分页取证（只读取证、未改代码）：`usePaging` 以 `slice((page-1)×30, page×30)`
+  本地切片，全前端 `pageSize` 仅初始化为 30、无写入点；生产 V1.0.22 已发布 chunk
+  同为 `.paged.value` 切片；生产库 `/api/matches/confirmed` 当前 237 行、
+  `COUNT(*)=COUNT(DISTINCT id)=237` 无重复 id。三方证据一致，表格渲染上限为每页 30 行。
+- wwwroot 从干净 `web/dist` 重建四处（含 .br/.gz），逐个校验 gz 解压与源文件一致，
+  无旧 chunk 残留；index.html 引用的前端入口均存在。
+- 发布包验证：两个 zip 文件名、包内 `VERSION.txt`、本说明版本号一致；发布包采用
+  portable publish，主程序与托盘程序均发布，包根目录带 `MediaLibTray.exe`；6 个脚本
+  与 `deploy/` 母版一致；源码包带 `deploy/` 子目录且排除
+  `wwwroot/bin/obj/app_data/node_modules/dist`。
