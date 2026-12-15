@@ -1,12 +1,21 @@
 MediaLib 源码包版本标记
 ========================
-版本      : V1.0.20 (托盘协同自更新版)
-构建日期  : 2026-12-14
+版本      : V1.0.21 (媒体整理流程简化版)
+构建日期  : 2026-12-15
 目标框架  : .NET 10 ASP.NET Core Runtime (框架依赖部署)
-版本说明  : docs/release-notes/V1.0.20.txt（历史版本见同目录）
-包文件名  : MediaLib-发布包-V1.0.20.zip / MediaLib-源码包-V1.0.20.zip
+版本说明  : docs/release-notes/V1.0.21.txt（历史版本见同目录）
+包文件名  : MediaLib-发布包-V1.0.21.zip / MediaLib-源码包-V1.0.21.zip
 
 本版新增/修复:
+  V1.0.21: 媒体整理流程简化：四节点(Pending→Confirmed→Planned→Organized)改为三段
+           (Pending→Confirmed→Organized)，手动与全自动均取消生成预演和确认批次两个环节、取消全部回退功能，
+           已确认后直接整理落盘。新增 OrganizeService(统一入口：按作品类型选模板→渲染路径→冲突校验→执行互斥
+           落盘→推进节点，三链路共用)、POST /api/organize/direct(需 organize 权限，异步入队+进度推送)、
+           SuppressRegistry(独立自触发抑制注册表，避免 DI 循环)；匹配页「已确认」区改为直接整理入口。
+           删除匹配回退/预演逐级回退/批次撤销与重试端点与方法，移除 /plans 与 /batches 页面及菜单；
+           plans/batches 保留只读审计、批次 revocable=0。保留执行互斥(per-file 锁)、自触发抑制与
+           RestoreSourcePathsAsync；旧库 Planned 启动幂等归位到 Confirmed。数据库无新增列/索引，无新增配置项，
+           6 个部署脚本无改动。落盘后不可撤销，冲突/失败文件留已确认节点可修正重试
   V1.0.20: 新增托盘协同自更新(TrayUpdateProtocol/TrayUpdateCoordinator/TrayUpdateFlushService，
            TrayUpdateWatcher)：托盘收到退出请求后在自身会话拉起重启器并立即退出，helper
            等待托盘退出后替换托盘文件，重启器依据 ready.json 启动新版托盘；旧托盘未响应时
@@ -82,9 +91,10 @@ MediaLib 源码包版本标记
   V1.0.4 : 文件清单自动刷新、忽略候选移除、设置项中文化、用户改密与保存按钮
   V1.0.3 : 首次登录停留在登录页、TMDB 配置热重载崩溃
 
-DLL 校验: MediaLib.dll  SHA256=866f49dba0c2171459adc02dcf1e899296a7c0f454a55baf274f9b241690f4b7
+DLL 校验: MediaLib.dll  SHA256=888b756eab333adec1818ddb6f2f523a8a62234d17d726f22e3c830dd448273f
 
 升级提醒:
+  V1.0.21 起整理流程改为三段(待办→已确认→已整理)，取消预演与批次确认、取消全部回退与撤销；整理落盘后不可通过界面回退，请确认目标根/模板/策略配置正确后再用。旧库「预演中」文件首次启动自动归位到「已确认」，可重新直接整理。冲突/失败文件留在已确认节点可修正重试。「重整理预演」「执行批次」页面与菜单已移除，历史数据仍可只读审计。前端 chunk 有变化，自更新后请关闭标签页重新打开
   升级前先彻底停止旧服务(确认任务管理器无 MediaLib.exe 或 Windows 服务已停止)，再解压覆盖；
   否则 Windows 文件锁定会导致 MediaLib.dll 未被替换，服务仍运行旧代码。
   解压后请核对本文件与应用目录 VERSION.txt 是否一致。

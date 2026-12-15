@@ -1,0 +1,61 @@
+V1.0.21 媒体整理流程简化版
+==========================
+
+一、新增
+- 新增直接整理统一入口 `OrganizeService.OrganizeDirectAsync`：已确认文件按作品类型自动选命名模板
+  （movie→template.movie，其余→template.series）→ 渲染目标路径 → 冲突校验 → 执行互斥落盘 →
+  推进到已整理。手动整理、全自动链路、目录监控三条路径共用同一入口。
+- 新增 `POST /api/organize/direct`（需 organize 权限）：勾选已确认文件后异步入队直接整理，
+  HTTP 立即返回 taskId，进度经 SignalR 推送、可用 /api/tasks 轮询；单次上限 10000 个文件。
+- 新增独立单例 `SuppressRegistry`：整理落盘前登记源/目标路径，FileSystemWatcher 在自触发抑制窗口内
+  忽略这些路径事件；独立注册避免 OrganizeService 与 WatchService 互相注入形成 DI 循环依赖。
+- 匹配页「已确认节点」区由回退入口改为「直接整理」入口：勾选后确认即落盘，带后台任务进度条与完成提示。
+
+二、修复
+- 无缺陷修复（本版为流程与交互调整）。
+
+三、变更
+- 整理流程由四节点 `Pending→Confirmed→Planned→Organized` 简化为三段
+  `Pending→Confirmed→Organized`：取消「生成预演」与「确认批次」两个环节，手动与全自动均不再产生
+  预演集合（Draft plan_sets）与待确认批次，已确认后直接落盘。
+- 取消全部回退功能：删除匹配回退（`/api/matches/rollback`）、预演逐级回退
+  （`/api/plans/rollback-to-confirmed`）、批次撤销与重试（`/api/batches/{id}/revoke|retry`）
+  及相关后端方法；`FlowService` 不再提供 `IsPrev` 回退判定。落盘后不可撤销。
+- 保留执行互斥（per-file `SemaphoreSlim`，键为规范化源路径，锁内复查节点与目标占用、绝不覆盖）
+  与自触发抑制（源/目标路径登记，窗口由 `selfSuppressWindowMs` 配置）。
+- 保留 `RestoreSourcePathsAsync`：启动时仍依据批次快照幂等恢复源文件路径，使文件清单反映源目录扫描结果。
+- 保留 `plans`/`batches` 只读查询端点供审计与历史追溯；批次记录仅作审计依据，标记 `revocable=0`，
+  不再有撤销/重试入口。前端移除「重整理预演」(/plans) 与「执行批次」(/batches) 页面及菜单。
+- 全自动链路（`/api/matches/auto`）与目录监控（WatchService）改走 OrganizeService 直接整理：
+  仅物理落盘成功的文件进入「已整理」；冲突/失败文件留在已确认节点供修正后重试。全自动仍需 match+organize
+  双权限，进度仍按 60%~100% 分段上报。
+- 数据库无新增列与索引；`flow_stage` 取值保留 `Planned` 常量仅作历史识别，不再产生。旧库升级幂等迁移：
+  历史 `Planned` 记录归位到 `Confirmed`（未物理落盘，可重新直接整理）。
+- 无新增配置项；6 个部署脚本无改动；依赖与部署方式不变（.NET 10 ASP.NET Core Runtime 主服务
+  + .NET 10 Windows Desktop Runtime 托盘，默认 `http://0.0.0.0:5080`）。
+
+四、升级注意事项
+- 升级前仍须彻底停止旧服务/进程（确认任务管理器无 MediaLib.exe 或 Windows 服务已停止），再解压覆盖；
+  否则 Windows 文件锁定会导致主 DLL 未替换。`app_data` 目录不得删除。
+- 旧库中仍处于「预演中」(Planned) 的文件在首次启动后自动归位到「已确认」，可直接使用新的直接整理入口落盘；
+  原预演目标路径仅作审计历史保留，不再作为待确认批次执行。
+- 本版取消全部回退与撤销：整理落盘后不可通过界面回退，请在提交前确认目标根、命名模板与整理策略配置正确。
+  冲突（目标已存在/策略不满足）与失败的文件会留在「已确认」节点，修正后可重试。
+- 「重整理预演」「执行批次」两个页面与菜单已移除；历史预演/批次数据仍可通过只读接口审计，但无操作入口。
+- 通过应用内自更新升级时无需手工停服；更新只覆盖程序文件，保留 `appsettings.json` 与 `app_data/`，
+  失败自动回滚。更新完成后若前端提示重新打开页面，请关闭浏览器标签页后重新打开（本版前端 chunk 有变化）。
+
+五、验证记录
+- 后端 `dotnet publish -c Release --self-contained false`（不带 `-r`，禁用 SourceLink/CI build）0 错误；
+  托盘 `dotnet publish -c Release` 0 错误；前端 `npm run build` 通过（20 个 dist 文件，较上版少
+  Plans/Batches 两个 chunk）。主 DLL SHA-256=
+  888b756eab333adec1818ddb6f2f523a8a62234d17d726f22e3c830dd448273f。
+- wwwroot 从干净 `web/dist` 重建四处（publish/wwwroot、源码 wwwroot、bin wwwroot、发布暂存 wwwroot）
+  各 60 文件（20×3，含 .br/.gz），逐个校验 gz 解压与源文件一致，无旧 Plans/Batches chunk 残留；
+  index.html 引用的 index-9_qW-jVT.js / index-C4mMf0sP.css 均存在。
+- 隔离环境（8050 端口）验证：手动直接整理电影+剧集均成功落盘，`flow_stage=Organized`，
+  不产生新 plan_sets，批次 `revocable=0`；目标冲突文件留在 Confirmed 节点未被覆盖；
+  全自动链路入队任务 Completed、进度推进到 100%；执行互斥与自触发抑制生效。测试结束 8050 已释放。
+- 发布包验证：两个 zip 文件名、包内 `VERSION.txt`、本说明版本号一致；发布包采用 portable publish，
+  主程序与托盘程序均发布，包根目录带 `MediaLibTray.exe`；6 个脚本与 `deploy/` 母版一致；
+  源码包带 `deploy/` 子目录且排除 `wwwroot/bin/obj/app_data/node_modules/dist`。

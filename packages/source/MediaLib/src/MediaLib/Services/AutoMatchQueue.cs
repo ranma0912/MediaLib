@@ -20,15 +20,13 @@ public sealed class AutoMatchQueue : BackgroundService
     private readonly IHubContext<ProgressHub> _hub;
     private readonly MatchService _matches;
     private readonly ConfigService _cfg;
-    private readonly PlanService _plans;
-    private readonly ReorganizeService _reorganize;
-    private readonly WatchService _watch;
+    private readonly OrganizeService _organize;
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _cts = new();
     private const string TaskType = "AutoMatch";
 
     public AutoMatchQueue(Db db, IHubContext<ProgressHub> hub, MatchService matches, ConfigService cfg,
-        PlanService plans, ReorganizeService reorganize, WatchService watch)
-    { _db = db; _hub = hub; _matches = matches; _cfg = cfg; _plans = plans; _reorganize = reorganize; _watch = watch; }
+        OrganizeService organize)
+    { _db = db; _hub = hub; _matches = matches; _cfg = cfg; _organize = organize; }
 
     /// <summary>入队一个自动匹配任务；若已有排队的任务则直接复用，返回 taskId 与是否新入队。</summary>
     public async Task<(string taskId, bool created)> EnqueueAsync(string user)
@@ -86,14 +84,14 @@ public sealed class AutoMatchQueue : BackgroundService
                 return;
             }
 
-            // 自动整理：把本轮自动确认的文件按作品类型分组，批量生成预演 → 建批次 → 串行落盘。
-            // 无需人工再次确认；只有物理落盘成功的记录才进入「已整理」列表，冲突/失败留在原节点供人工处理。
+            // 自动整理：把本轮自动确认的文件直接渲染路径并串行落盘（不再生成预演、不再请求确认批次）。
+            // 只有物理落盘成功的记录才进入「已整理」列表，冲突/失败留在已确认节点供人工处理。
             string resultJson;
             using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(result)))
             {
                 var root = doc.RootElement;
                 var confirmed = root.GetProperty("confirmed").EnumerateArray()
-                    .Select(e => (fileId: e.GetProperty("fileId").GetInt64(), workType: e.GetProperty("workType").GetString() ?? "tv"))
+                    .Select(e => e.GetProperty("fileId").GetInt64())
                     .ToList();
                 var org = await OrganizeConfirmedAsync(confirmed, env.User, linked.Token,
                     (p, stage, processed, total) => Report(env.Id, p, stage, processed, total));
@@ -166,81 +164,32 @@ public sealed class AutoMatchQueue : BackgroundService
     }
 
     /// <summary>
-    /// 对本轮自动确认的文件按作品类型分组，批量生成预演 → 建批次 → 串行落盘，无需人工再次确认。
-    /// 只把物理落盘成功的记录返回为 organizedFiles；冲突/失败留在原节点供人工处理。
+    /// 对本轮自动确认的文件直接渲染路径并串行落盘（不再生成预演、不再请求确认批次）。
+    /// 只把物理落盘成功的记录返回为 organizedFiles；冲突/失败留在已确认节点供人工处理。
     /// report 的 percent 为整体 0~100（调用方按 60~100 区间传入）。
     /// </summary>
     public async Task<AutoOrganizeReport> OrganizeConfirmedAsync(
-        IReadOnlyList<(long fileId, string workType)> confirmed, string user, CancellationToken ct,
+        IReadOnlyList<long> confirmed, string user, CancellationToken ct,
         Action<int, string, int, int> report = null)
     {
-        var result = new AutoOrganizeReport();
-        if (confirmed == null || confirmed.Count == 0) return result;
-        // movie 用 template.movie，其余（tv/anime）用 template.series
-        var groups = confirmed.GroupBy(x => x.workType == "movie" ? "movie" : "series").ToList();
-        var groupCount = groups.Count;
-        for (var gi = 0; gi < groups.Count; gi++)
+        if (confirmed == null || confirmed.Count == 0) return new AutoOrganizeReport();
+        report?.Invoke(60, "正在整理落盘", 0, confirmed.Count);
+        var ctx = new BridgeTaskContext("auto-organize", (p, stage, processed, total) =>
+            report?.Invoke(60 + (int)Math.Floor(p * 40 / 100.0), "整理落盘 · " + stage, processed, total));
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            var group = groups[gi];
-            var ids = group.Select(x => x.fileId).Distinct().ToList();
-            var basePct = 60 + gi * 40 / groupCount;
-            var span = 40 / groupCount;
-            try
-            {
-                report?.Invoke(basePct, $"正在生成整理预演（第 {gi + 1}/{groups.Count} 组，{ids.Count} 个）", gi, groups.Count);
-                var plan = await _plans.CreateAsync(ids, null, group.Key, "auto-match", ct);
-                using var pdoc = JsonDocument.Parse(JsonSerializer.Serialize(plan));
-                var planSetId = pdoc.RootElement.GetProperty("planSetId").GetInt64();
-                result.PlanConflicts += pdoc.RootElement.GetProperty("conflicts").GetArrayLength();
-                // 抑制自触发扫描：仅无冲突条目的目标路径需要（与手动确认端点一致）
-                var targets = pdoc.RootElement.GetProperty("items").EnumerateArray()
-                    .Where(i => !i.GetProperty("conflict").GetBoolean())
-                    .Select(i => i.GetProperty("targetPath").GetString()!)
-                    .Where(s => !string.IsNullOrEmpty(s));
-                _watch.Suppress(targets);
-
-                // 整组全冲突时无可执行条目，ConfirmAsync 会抛错：计为冲突留原节点，跳过落盘即可。
-                var executable = pdoc.RootElement.GetProperty("items").EnumerateArray()
-                    .Count(i => !i.GetProperty("conflict").GetBoolean());
-                if (executable == 0) continue;
-
-                var confirm = await _plans.ConfirmAsync(planSetId, user);
-                using var cdoc = JsonDocument.Parse(JsonSerializer.Serialize(confirm));
-                var batchId = cdoc.RootElement.GetProperty("batchId").GetInt64();
-                report?.Invoke(basePct, $"整理批次 {batchId} 正在落盘", gi, groups.Count);
-
-                var ctx = new BridgeTaskContext("auto-organize", (p, stage, processed, total) =>
-                    report?.Invoke(basePct + (int)Math.Floor(p * span / 100.0), "整理落盘 · " + stage, processed, total));
-                var exec = await _reorganize.ExecuteAsync(batchId, ctx, ct);
-                using var edoc = JsonDocument.Parse(JsonSerializer.Serialize(exec));
-                foreach (var r in edoc.RootElement.GetProperty("results").EnumerateArray())
-                {
-                    if (r.GetProperty("status").GetString() == "Success")
-                    {
-                        result.Organized++;
-                        result.OrganizedFiles.Add(new
-                        {
-                            planId = r.GetProperty("PlanId").GetInt64(),
-                            fileId = r.TryGetProperty("MediaFileId", out var mf) && mf.TryGetInt64(out var mfv) ? mfv : 0L,
-                            before = r.TryGetProperty("before", out var bf) ? bf.GetString() : null,
-                            after = r.TryGetProperty("after", out var af) ? af.GetString() : null,
-                            opType = r.TryGetProperty("opType", out var ot) ? ot.GetString() : null
-                        });
-                    }
-                    else result.OrganizeFailed++;
-                }
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex)
-            {
-                // 单组整理失败隔离：不阻断其它分组，受影响文件留在当前节点供人工处理。
-                result.OrganizeFailed += ids.Count;
-                await _db.ExecuteAsync("INSERT INTO task_logs(task_id,task_type,level,message,error_code,created_at) VALUES($p0,'AutoMatch','Error',$p1,$p2,$p3)",
-                    "auto-organize", $"自动整理分组失败（{group.Key}）：{ex.Message}", ex is AppException ae ? ae.ErrorClass : "E-FILE", Db.NowText());
-            }
+            var r = await _organize.OrganizeDirectAsync(confirmed.ToList(), null, "auto-match", user, ctx, ct);
+            report?.Invoke(100, "整理完成", confirmed.Count, confirmed.Count);
+            return r;
         }
-        return result;
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            // 整理失败隔离：受影响文件留在当前节点供人工处理。
+            await _db.ExecuteAsync("INSERT INTO task_logs(task_id,task_type,level,message,error_code,created_at) VALUES($p0,'AutoMatch','Error',$p1,$p2,$p3)",
+                "auto-organize", $"自动整理失败：{ex.Message}", ex is AppException ae ? ae.ErrorClass : "E-FILE", Db.NowText());
+            return new AutoOrganizeReport { OrganizeFailed = confirmed.Count };
+        }
     }
 
     /// <summary>同步上报进度（供整理阶段的 ITaskContext 桥接回调使用）。</summary>

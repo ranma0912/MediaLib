@@ -56,7 +56,7 @@ public sealed class Db
                 await alter.ExecuteNonQueryAsync();
             }
         }
-        // 流程节点升级：新增 flow_stage 列（节点唯一真相源：Pending/Confirmed/Planned/Organized/Skipped）
+        // 流程节点升级：新增 flow_stage 列（节点唯一真相源：Pending/Confirmed/Organized/Skipped，三段式）
         using (var info = c.CreateCommand())
         {
             info.CommandText = "PRAGMA table_info(media_files)";
@@ -74,8 +74,6 @@ public sealed class Db
                 backfill.CommandText = @"
                     UPDATE media_files SET flow_stage='Organized' WHERE COALESCE(organize_state,'None')='Organized';
                     UPDATE media_files SET flow_stage='Skipped' WHERE flow_stage='Pending' AND match_state='Skipped';
-                    UPDATE media_files SET flow_stage='Planned' WHERE flow_stage='Pending' AND match_state='Confirmed'
-                        AND id IN (SELECT media_file_id FROM reorganize_plans rp JOIN plan_sets ps ON ps.id=rp.plan_set_id WHERE ps.state='Draft');
                     UPDATE media_files SET flow_stage='Confirmed' WHERE flow_stage='Pending' AND match_state='Confirmed';";
                 await backfill.ExecuteNonQueryAsync();
             }

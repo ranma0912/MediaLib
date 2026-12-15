@@ -99,6 +99,8 @@ builder.Services.AddSingleton<FlowService>();
 builder.Services.AddSingleton<CatalogService>();
 builder.Services.AddSingleton<SearchService>();
 builder.Services.AddSingleton<PlanService>();
+builder.Services.AddSingleton<SuppressRegistry>();
+builder.Services.AddSingleton<OrganizeService>();
 builder.Services.AddSingleton<ReorganizeService>();
 builder.Services.AddSingleton<MaintenanceService>();
 builder.Services.AddSingleton<ResourceMonitor>();
@@ -126,6 +128,12 @@ var authBootstrap = app.Services.GetRequiredService<AuthService>();
 await authBootstrap.InitializeAsync();
 if (AuthService.HasInitialCredential())
     app.Logger.LogInformation("已生成初始管理员凭据文件：{Path}（口令不写入日志，请在服务器本地查看）", AuthService.InitialCredentialRelativePath);
+
+// 流程简化：三段式状态机（Pending→Confirmed→Organized）取消预演与回退。
+// 旧版四节点中的 Planned 记录归位到 Confirmed（未物理落盘，可重新直接整理），幂等执行。
+var legacyPlanned = await db.ExecuteAsync(
+    "UPDATE media_files SET flow_stage='Confirmed' WHERE flow_stage='Planned'");
+if (legacyPlanned > 0) app.Logger.LogInformation("已将 {Count} 条历史预演节点记录归位到已确认", legacyPlanned);
 
 // 兼容历史数据：旧版整理会把源文件路径改写为目标路径，启动时依据批次快照幂等恢复源路径，
 // 使文件清单始终反映源目录扫描结果（整理状态仅以 organize_state 标记）。

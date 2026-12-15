@@ -13,18 +13,16 @@ public sealed class WatchService : BackgroundService
     private readonly ConfigService _cfg;
     private readonly TaskQueue _queue;
     private readonly ScanService _scan;
-    private readonly PlanService _plans;
     private readonly MatchService _matches;
-    private readonly ReorganizeService _reorganize;
-    private readonly ParserService _parser;
+    private readonly OrganizeService _organize;
+    private readonly SuppressRegistry _suppress;
     private readonly ConcurrentDictionary<string, FileSystemWatcher> _watchers = new();
-    private readonly ConcurrentDictionary<string, DateTime> _suppressed = new();
     private readonly ConcurrentDictionary<string, object> _health = new();
     private readonly Channel<WatchRawEvent> _events = Channel.CreateUnbounded<WatchRawEvent>();
 
-    public WatchService(Db db, ConfigService cfg, TaskQueue queue, ScanService scan, PlanService plans,
-        MatchService matches, ReorganizeService reorganize, ParserService parser)
-    { _db = db; _cfg = cfg; _queue = queue; _scan = scan; _plans = plans; _matches = matches; _reorganize = reorganize; _parser = parser; }
+    public WatchService(Db db, ConfigService cfg, TaskQueue queue, ScanService scan,
+        MatchService matches, OrganizeService organize, SuppressRegistry suppress)
+    { _db = db; _cfg = cfg; _queue = queue; _scan = scan; _matches = matches; _organize = organize; _suppress = suppress; }
 
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
@@ -81,14 +79,8 @@ public sealed class WatchService : BackgroundService
     private void OnEvent(string root, string path, string oldPath, string type)
     {
         var key = PathUtil.NormKey(path);
-        if (_suppressed.TryGetValue(key, out var until) && until > DateTime.UtcNow) return;
+        if (_suppress.IsSuppressed(key)) return;
         _events.Writer.TryWrite(new WatchRawEvent(root, path, oldPath, type, DateTime.UtcNow));
-    }
-
-    public void Suppress(IEnumerable<string> paths)
-    {
-        var until = DateTime.UtcNow.AddMilliseconds(_cfg.Current.SelfSuppressWindowMs);
-        foreach (var p in paths) _suppressed[PathUtil.NormKey(p)] = until;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -174,7 +166,6 @@ public sealed class WatchService : BackgroundService
             // 已确认或人工跳过的文件不再自动入库
             if (ms != "Confirmed" && ms != "Skipped")
             {
-                var parsed = _parser.Parse(path);
                 // 复用手动流水线同一套匹配逻辑（优先命中本地缓存）
                 await _matches.SearchForFileAsync(Convert.ToInt64(row["id"]), null, c2);
                 if (_cfg.Current.Int("match.autoThreshold", 85) >= 80)
@@ -184,22 +175,21 @@ public sealed class WatchService : BackgroundService
                 }
             }
             ctx.Report(50, "匹配完成");
-            var plan = await _plans.CreateAsync(new List<long> { Convert.ToInt64(row["id"]) }, null, null, "watchEvent:" + eventId, ct);
-            using (var pdoc = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(plan)))
+            // 自动整理模式：文件必须处于已确认节点才可直接整理；待人工确认模式留给匹配页人工处理。
+            if (_cfg.Current.AutoConfirmMode == "Pending")
             {
-                var planSetId = pdoc.RootElement.GetProperty("planSetId").GetInt64();
-                if (_cfg.Current.AutoConfirmMode == "Pending")
-                {
-                    await _db.ExecuteAsync("UPDATE watch_events SET result='待人工确认' WHERE id=$p0", eventId);
-                    return;
-                }
-                var confirmed = await _plans.ConfirmAsync(planSetId, "watch");
-                using var cdoc = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(confirmed));
-                var bid = cdoc.RootElement.GetProperty("batchId").GetInt64();
-                Suppress(new[] { path });
-                await _reorganize.ExecuteAsync(bid, ctx, c2);
-                await _db.ExecuteAsync("UPDATE watch_events SET batch_id=$p0,result='已自动整理' WHERE id=$p1", bid, eventId);
+                await _db.ExecuteAsync("UPDATE watch_events SET result='待人工确认' WHERE id=$p0", eventId);
+                return;
             }
+            var stage = await _db.FirstAsync("SELECT flow_stage FROM media_files WHERE id=$p0", row["id"]);
+            if (stage == null || (string)stage["flow_stage"] != "Confirmed")
+            {
+                await _db.ExecuteAsync("UPDATE watch_events SET result='未确认匹配，跳过自动整理' WHERE id=$p0", eventId);
+                return;
+            }
+            var org = await _organize.OrganizeDirectAsync(new List<long> { Convert.ToInt64(row["id"]) }, null, "watchEvent:" + eventId, "watch", ctx, c2);
+            await _db.ExecuteAsync("UPDATE watch_events SET result=$p0 WHERE id=$p1",
+                org.Organized > 0 ? "已自动整理" : $"整理未完成（冲突 {org.PlanConflicts} · 失败 {org.OrganizeFailed}）", eventId);
         }, "watch", path);
         await _db.ExecuteAsync("UPDATE watch_events SET result=$p0 WHERE id=$p1", "pipeline:" + id, eventId);
     }
