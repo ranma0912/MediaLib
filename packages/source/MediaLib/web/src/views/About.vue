@@ -110,6 +110,11 @@ function reloadFrontend() { location.reload() }
       更新失败：{{ upStatus.message }}。系统已自动回滚到旧版本，可稍后重试。
     </div>
 
+    <!-- 准备结果为空时给出明确反馈，避免点击后界面无变化 -->
+    <div v-if="upStatus.phase === 'idle' && upStatus.message" class="update-hint muted">
+      {{ upStatus.message }}
+    </div>
+
     <!-- 发现新版本 -->
     <div v-if="update.hasUpdate" class="update-banner">
       <div class="update-banner-icon">⬆</div>
