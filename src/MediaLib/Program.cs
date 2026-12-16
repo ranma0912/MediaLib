@@ -101,6 +101,7 @@ builder.Services.AddSingleton<SearchService>();
 builder.Services.AddSingleton<PlanService>();
 builder.Services.AddSingleton<SuppressRegistry>();
 builder.Services.AddSingleton<OrganizeService>();
+builder.Services.AddSingleton<ConfirmOrganizeFlow>();
 builder.Services.AddSingleton<ReorganizeService>();
 builder.Services.AddSingleton<MaintenanceService>();
 builder.Services.AddSingleton<ResourceMonitor>();

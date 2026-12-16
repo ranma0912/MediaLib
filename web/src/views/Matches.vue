@@ -121,8 +121,18 @@ async function search(f: any, useTitle = false) {
 }
 async function confirm(c: any) {
   try {
-    await api.post(`/api/matches/${c.recordId || c.id}/confirm`, { edits: edits.value })
-    store.notify('已确认匹配并入库'); currentFile.value = null; await load()
+    const r = await api.post(`/api/matches/${c.recordId || c.id}/confirm`, { edits: edits.value })
+    currentFile.value = null
+    if (r?.taskId) {
+      // 确认即整理：接入后台整理任务进度；成功时同名文件已自动确认并整理
+      store.notify('已确认入库，正在自动整理并联动同名文件…')
+      orgTaskId.value = r.taskId; orgStatus.value = null
+      await load()
+      await pollOrgStatus()
+      startOrgPoll()
+    } else {
+      store.notify(r?.note || '已确认匹配并入库'); await load()
+    }
   } catch (e) {
     // 候选列表未返回数据库记录 id 时，按来源与外部 id 定位
     store.error(e)
@@ -198,7 +208,7 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
           </button>
         </div>
       </div>
-      <div class="small muted">对所有待办文件逐个检索媒体信息；仅当检索结果唯一时自动确认入库，并立即按作品类型直接整理落盘，无需预演或批次确认。多候选或无结果仍保留在此页供人工处理，整理冲突/失败的文件留在已确认节点供人工处理。只有物理落盘成功的记录才进入「已整理」列表。需要 match 与 organize 双权限；任务在独立后台队列执行，可离开此页。</div>
+      <div class="small muted">对所有待办文件逐个检索媒体信息；仅当检索结果唯一时自动确认入库，并立即按作品类型直接整理落盘，无需预演或批次确认。多候选或无结果仍保留在此页供人工处理，整理冲突/失败的文件自动退回待确认列表供重新检索。只有物理落盘成功的记录才进入「已整理」列表。需要 match 与 organize 双权限；任务在独立后台队列执行，可离开此页。</div>
       <div v-if="autoRunning || (autoStatus && autoStatus.state === 'Completed')" style="margin-top:10px">
         <div class="small" style="display:flex;justify-content:space-between;margin-bottom:4px">
           <span>{{ autoStage || '正在启动…' }}</span>
@@ -224,7 +234,7 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
             </button>
           </div>
         </div>
-        <div class="small muted" style="margin-bottom:8px">勾选多个文件可批量跳过检索候选、统一不做入库；也可对单个文件点击「跳过」。</div>
+        <div class="small muted" style="margin-bottom:8px">勾选多个文件可批量跳过检索候选、统一不做入库；也可对单个文件点击「跳过」。确认任一候选后将立即自动整理落盘；整理异常的文件会退回本列表，源文件提取片名相同的其它文件将随之自动确认并整理。</div>
         <div v-if="!pending.length" class="empty">没有待确认的匹配任务。</div>
         <table v-else><thead><tr>
           <th style="width:34px"><input type="checkbox" :checked="allPageSelected()" :indeterminate.prop="somePageSelected() && !allPageSelected()" @change="toggleAll(($event.target as HTMLInputElement).checked)" title="全选/取消本页" /></th>
@@ -274,7 +284,7 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
           {{ (organizing || orgRunning) ? '整理中…' : `直接整理所选 (${confirmedSelected.size})` }}
         </button>
       </div>
-      <div class="small muted" style="margin-bottom:8px">流程为「待办 → 已确认 → 已整理」三段，无预演与批次确认，落盘后不可撤销。勾选已确认文件后按命名模板生成目标路径并立即落盘；冲突（目标已存在/策略不满足）与失败的文件留在已确认节点，可修正后重试。整理在后台队列执行，可离开此页。</div>
+      <div class="small muted" style="margin-bottom:8px">流程为「待办 → 已确认 → 已整理」三段，无预演与批次确认，落盘后不可撤销。勾选已确认文件后按命名模板生成目标路径并立即落盘；冲突（目标已存在/策略不满足）与失败的文件将自动退回「待确认列表」，可重新检索后重试。整理在后台队列执行，可离开此页。</div>
       <div v-if="orgRunning || orgStatus" style="margin:8px 0">
         <div class="small" style="display:flex;justify-content:space-between;margin-bottom:4px">
           <span>{{ orgStage || '正在启动…' }}</span><span class="muted">{{ orgPercent }}%</span>
