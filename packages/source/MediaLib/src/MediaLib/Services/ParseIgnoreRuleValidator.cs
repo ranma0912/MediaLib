@@ -10,6 +10,11 @@ public sealed record IgnoreRule(string Text, string Pattern, string Replacement,
     public string Apply(string input) => IsRegex
         ? CompiledRegex.Replace(input, Replacement)
         : input.Replace(Pattern, Replacement, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>该规则是否会命中当前输入；用于按顺序记录链式预处理中实际生效的规则。</summary>
+    public bool IsMatch(string input) => IsRegex
+        ? CompiledRegex.IsMatch(input)
+        : input.Contains(Pattern, StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>

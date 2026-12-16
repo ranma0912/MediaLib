@@ -16,6 +16,14 @@ public sealed class MatchService
     public MatchService(Db db, ParserService parser, TmdbClient tmdb, AnidbClient anidb, CatalogService catalog)
     { _db = db; _parser = parser; _tmdb = tmdb; _anidb = anidb; _catalog = catalog; }
 
+    /// <summary>候选对照页用：只读返回该文件经文件名规则处理后的检索名称与命中规则明细。</summary>
+    public async Task<ParseTrace> TraceAsync(long fileId)
+    {
+        var file = await _db.FirstAsync("SELECT path FROM media_files WHERE id=$p0", fileId);
+        if (file == null) throw new AppException("E-FILE", "文件不存在", 404);
+        return _parser.Trace((string)file["path"]);
+    }
+
     public async Task<List<object>> SearchForFileAsync(long fileId, string titleOverride, CancellationToken ct)
     {
         var file = await _db.FirstAsync("SELECT path FROM media_files WHERE id=$p0", fileId);
