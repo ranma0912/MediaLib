@@ -123,6 +123,7 @@ cd web && npm run dev
 本项目采用 GNU General Public License version 3（GPL-3.0）开源。任何再分发、修改或衍生作品均须遵守该许可证。
 
 - 项目许可文本：[LICENSE](LICENSE)
+- 署名与权利主体说明：[NOTICE](NOTICE)
 - 英文原文为准，中文译文仅供参考；如两者有歧义或冲突，以英文原文为准。
 - 官方英文原文：https://www.gnu.org/licenses/gpl-3.0.html
 - 中文参考译文来源：开放原子开源基金会整理的简体中文译文（非官方译本）。
