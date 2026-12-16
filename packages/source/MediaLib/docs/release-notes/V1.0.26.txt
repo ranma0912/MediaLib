@@ -1,0 +1,46 @@
+V1.0.26 更新提示修复版
+========================================
+
+一、新增
+- 自更新结果确认接口 POST /api/system/update/ack：把 done/failed/idle 等终态收尾为 idle
+  （清除 needsFrontendReload 与提示文案、保留目标版本），不改任何程序文件或现场配置，重复
+  调用幂等；进行中状态（preparing/applying/verifying）不会被确认，避免打断更新流程。
+  该接口为匿名可用，仅用于清除前端提示标记，与只读的 GET /api/system/update/status 同级。
+
+二、修复
+- 修复「更新已完成，需重新打开页面」提示及「立即刷新」按钮在完成更新且页面已刷新、
+  或关闭浏览器重新打开后依然常驻的问题。根因：更新成功后 helper 把
+  phase=done + needsFrontendReload=true 持久化到 app_data/updates/status.json，后端
+  GetStatus() 每次直接读该文件返回且无「已读清除」逻辑；「立即刷新」仅 location.reload()，
+  刷新后 Again 进入页面又读到同一条 done 终态，提示必然重现；状态在服务端文件中，与浏览器
+  会话无关，故重开浏览器同样重现。
+- 修复方式：「关于」页 loadStatus 增加 autoAck 参数，仅页面（重新）加载时自动确认终态，
+  覆盖刷新与重开浏览器场景；更新流程内部的读取不自动确认，保证刚更新完成时提示仍显示一次；
+  「立即刷新」按钮改为先确认再刷新（双保险）。
+
+三、变更
+- web/src/views/About.vue：loadStatus(autoAck=false) 在 onMounted 时传 true；reloadFrontend
+  改为 await POST /api/system/update/ack 后再 location.reload()。
+- src/MediaLib/Infrastructure/SelfUpdateService.cs：新增 Acknowledge() 幂等方法。
+- src/MediaLib/Endpoints/Api.cs：新增 POST /api/system/update/ack（AllowAnonymous）。
+- 权限不变：更新下载/安装仍需 config 权限，status/ack 为低风险只读与提示确认，匿名可用；
+  无数据库 schema 变更、无新增配置项、6 个部署脚本无改动。
+
+四、升级注意事项
+- 本次为前端交互修复 + 后端轻量端点新增，须整包升级；生产环境禁止单独替换 DLL 热修复。
+- 配置数据无迁移；升级前须彻底停止旧服务/进程再解压覆盖，否则 Windows 文件锁定会导致主 DLL
+  未替换；app_data 目录不得删除（其中 updates/status.json 会由新版前端在加载时自动确认清除）。
+- 更新完成后若浏览器仍显示旧界面，请关闭浏览器标签页后重新打开（避免缓存的旧 JS chunk）。
+- 依赖与部署方式不变（.NET 10 ASP.NET Core Runtime 主服务 + .NET 10 Windows Desktop
+  Runtime 托盘，默认 http://0.0.0.0:5080）。
+
+五、验证记录
+- 后端 dotnet build -c Release 0 错误 0 警告（禁用 SourceLink/SCM 查询以规避仓库哈希校验）；
+  前端 npm run build 通过，新入口 chunk 含 ack 端点调用，无旧 chunk 残留。
+- 8050 隔离环境验证（预置 done + needsFrontendReload 状态）：首次读取为 done/needsReload=true；
+  POST ack 后变为 idle/needsReload=false 且已持久化；重复 ack 幂等；进行中 applying 状态
+  不被 ack 误清除。四类断言全部通过。测试服务已停止、8050 已释放、隔离目录与临时脚本已删除。
+- wwwroot 从干净 web/dist 重建四处（含 .br/.gz），index.html 入口引用均存在，无旧 chunk 残留。
+- 发布包验证：两个 zip 文件名、包内 VERSION.txt、本说明版本号一致；portable publish，
+  主程序与托盘程序均发布；源码包排除 wwwroot/bin/obj/app_data/node_modules/dist，并已同步本版
+  全部改动源码与前端组件。生产 5080 全程未升级、未触碰，升级由用户手动操作。

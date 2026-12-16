@@ -111,6 +111,32 @@ public sealed class SelfUpdateService
         File.Move(tmp, StatusPath, true);
     }
 
+    /// <summary>
+    /// 确认更新结果提示：把 done/failed 等终态收尾为 idle，避免「更新完成需重载」提示常驻。
+    /// 仅清除状态标记，不改动任何程序文件或现场配置；重复调用幂等。
+    /// </summary>
+    public UpdateStatus Acknowledge()
+    {
+        var cur = GetStatus();
+        // 仅在终态时收尾；进行中状态不可被确认，避免打断更新流程的提示。
+        if (cur.Phase is "done" or "failed" or "idle")
+        {
+            WriteStatus(new UpdateStatus
+            {
+                Phase = "idle",
+                Ok = false,
+                Current = string.IsNullOrEmpty(_versions.Info.Version) ? cur.Current : _versions.Info.Version,
+                Target = cur.Target,
+                Message = "",
+                NeedsFrontendReload = false,
+                DownloadUrl = "",
+                TrayState = "",
+                TrayMessage = ""
+            });
+        }
+        return GetStatus();
+    }
+
     /// <summary>准备更新：解析最新 Release → 下载发布包 → 校验 → 生成 manifest。不替换任何文件。</summary>
     public async Task<UpdateStatus> PrepareAsync()
     {
