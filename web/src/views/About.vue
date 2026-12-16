@@ -20,13 +20,20 @@ const justUpdated = computed(() => upStatus.value.phase === 'done' && upStatus.v
 const trayPending = computed(() => ['pending', 'staging', 'restarting'].includes(upStatus.value.trayState))
 const trayUpdated = computed(() => upStatus.value.trayState === 'updated')
 
-async function loadStatus() {
-  try { upStatus.value = await api.get('/api/system/update/status') } catch { /* 匿名也可读，失败忽略 */ }
+async function loadStatus(autoAck = false) {
+  try {
+    upStatus.value = await api.get('/api/system/update/status')
+    // 页面（重新）加载时若仍是更新终态，说明用户已刷新或重开页面，前端已是当前服务版本，
+    // 此时自动确认以清除「需重新打开页面」提示；更新流程内部的读取不自动确认，保证刚完成时提示可见。
+    if (autoAck && upStatus.value.phase === 'done' && upStatus.value.needsFrontendReload) {
+      try { upStatus.value = await api.post('/api/system/update/ack') } catch { /* 确认失败不影响展示 */ }
+    }
+  } catch { /* 匿名也可读，失败忽略 */ }
 }
 onMounted(async () => {
   info.value = await api.get('/api/about')
   await store.checkUpdate()
-  await loadStatus()
+  await loadStatus(true)
 })
 onUnmounted(() => { if (upPollTimer.value) clearTimeout(upPollTimer.value) })
 
@@ -80,7 +87,11 @@ function waitForRecovery() {
   })
 }
 
-function reloadFrontend() { location.reload() }
+async function reloadFrontend() {
+  // 先确认提示（清除持久化的 done 终态），再刷新；这样刷新后 onMounted 读到 idle，提示不再出现。
+  try { upStatus.value = await api.post('/api/system/update/ack') } catch { /* 确认失败仍执行刷新 */ }
+  location.reload()
+}
 </script>
 <template>
   <div>

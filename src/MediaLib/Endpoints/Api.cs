@@ -104,6 +104,9 @@ public static class Api
         // 应用内自更新：需 config 权限。prepare 仅下载校验不动现有文件；apply 调度进程外 helper 替换并重启；status 供前端轮询。
         app.MapGet("/api/system/update/status", (HttpContext ctx, SelfUpdateService updates) =>
             Ok(updates.GetStatus(), ctx)).AllowAnonymous();
+        // 确认更新结果提示：仅把 done/failed 终态收尾为 idle 以清除「需重载」提示，不改程序文件/配置；幂等。
+        app.MapPost("/api/system/update/ack", (HttpContext ctx, SelfUpdateService updates) =>
+            Ok(updates.Acknowledge(), ctx)).AllowAnonymous();
         app.MapPost("/api/system/update/prepare", async (HttpContext ctx, SelfUpdateService updates, AuthService auth) =>
         {
             ctx.Require("config");
