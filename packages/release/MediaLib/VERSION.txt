@@ -1,12 +1,20 @@
 MediaLib 发布包版本标记
 ========================
-版本      : V1.0.26 (更新提示修复版)
-构建日期  : 2026-12-16
+版本      : V1.0.27 (封面入库与检索优化版)
+构建日期  : 2026-12-17
 目标框架  : .NET 10 ASP.NET Core Runtime (框架依赖部署)
-版本说明  : docs/release-notes/V1.0.26.txt（历史版本见同目录）
-包文件名  : MediaLib-发布包-V1.0.26.zip / MediaLib-源码包-V1.0.26.zip
+版本说明  : docs/release-notes/V1.0.27.txt（历史版本见同目录）
+包文件名  : MediaLib-发布包-V1.0.27.zip / MediaLib-源码包-V1.0.27.zip
 
 本版新增/修复:
+  V1.0.27: 已确认作品封面入库与检索优化：新增 work_posters 表，按 work_id 一份存储 w185 封面
+           BLOB（works 本身 UNIQUE(source,external_id)，ON CONFLICT DO NOTHING 幂等；同名联动复用不重复）；
+           新增 PosterService（确认后抓图、失败 best-effort 不影响确认，TMDB w92→w185 走代理、AniDB 原图），
+           GET /api/search/poster?workId= 读 blob，/api/search/works 增 hasPoster；媒体检索「命中片名」列
+           展示封面（2:3 容器 + 命中片名 + 状态·文件数，居中，无封面占位），仅新确认入库、存量不回填。
+           候选对照移除父目录兜底（不再出现「· source」，展示与检索只用文件名修正结果，两源无结果直接空候选），
+           候选项补封面小图（posterUrl + GET /api/matches/poster 白名单同源代理，片名上方 72×104 展示）。
+           数据库新增 work_posters 表（旧库启动幂等建立，无数据迁移）；无新增配置项、6 个部署脚本无改动。
   V1.0.26: 修复「更新已完成，需重新打开页面」提示与「立即刷新」按钮在页面已刷新或重开浏览器后
            依然常驻的问题。新增 POST /api/system/update/ack 把 done/failed 终态收尾为 idle（幂等，
            不改程序文件/配置，进行中状态不受影响）；「关于」页加载时自动确认终态、「立即刷新」
@@ -111,7 +119,7 @@ MediaLib 发布包版本标记
   V1.0.4 : 文件清单自动刷新、忽略候选移除、设置项中文化、用户改密与保存按钮
   V1.0.3 : 首次登录停留在登录页、TMDB 配置热重载崩溃
 
-DLL 校验: MediaLib.dll  SHA256=7b628e6816d69a42530d1c67ffad6fefdb66d1176cedc9da2390aed890b90f67
+DLL 校验: MediaLib.dll  SHA256=d3744def2aab1c345674fecc17744e7439af024ec03dc140c937403bd037ce03
 
 升级提醒:
   V1.0.23 仅前端文案变化，更新后若浏览器仍显示旧文案（菜单/表格标题），请关闭标签页重新打开以加载新 JS chunk；后端未改动。生产环境禁止单独替换 DLL 热修复，须整包升级

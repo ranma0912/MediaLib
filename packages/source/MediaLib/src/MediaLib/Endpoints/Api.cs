@@ -440,6 +440,45 @@ public static class Api
             var trace = await matches.TraceAsync(fileId);
             return Ok(new { candidates = items, trace }, ctx);
         });
+        // 封面小图同源代理：浏览器不必直连外部图床；只允许白名单主机，避免 SSRF。
+        app.MapGet("/api/matches/poster", async (HttpContext ctx, IHttpClientFactory factory) =>
+        {
+            ctx.Require("view");
+            string[] allowed = { "image.tmdb.org", "cdn.anidb.net", "img7.anidb.net", "anidb.net" };
+            if (!Uri.TryCreate(Q(ctx, "url"), UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) ||
+                !allowed.Contains(uri.Host.ToLowerInvariant()))
+                return Results.BadRequest();
+            try
+            {
+                // TMDB 走配置代理的具名客户端；AniDB 图床走默认客户端。
+                var client = uri.Host.Equals("image.tmdb.org", StringComparison.OrdinalIgnoreCase)
+                    ? factory.CreateClient("tmdb") : factory.CreateClient();
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+                cts.CancelAfter(TimeSpan.FromSeconds(15));
+                using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+                using var res = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                if (!res.IsSuccessStatusCode) return Results.StatusCode(502);
+                // 跟随跳转后再次校验主机，防止白名单域名跳转到内网地址。
+                var final = res.RequestMessage?.RequestUri;
+                if (final == null || !allowed.Contains(final.Host.ToLowerInvariant())) return Results.BadRequest();
+                var bytes = await res.Content.ReadAsByteArrayAsync(cts.Token);
+                ctx.Response.Headers.CacheControl = "public, max-age=86400";
+                return Results.Bytes(bytes, res.Content.Headers.ContentType?.MediaType ?? "image/jpeg");
+            }
+            catch { return Results.StatusCode(502); }
+        });
+        // 已确认作品封面：从 work_posters 读取入库 BLOB，不再依赖外部图床。
+        app.MapGet("/api/search/poster", async (HttpContext ctx, PosterService posters) =>
+        {
+            ctx.Require("view");
+            var id = Qi(ctx, "workId", 0);
+            if (id <= 0) return Results.BadRequest();
+            var data = await posters.ReadAsync(id);
+            if (data == null) return Results.NotFound();
+            ctx.Response.Headers.CacheControl = "public, max-age=86400";
+            return Results.Bytes(data.Value.bytes, data.Value.contentType);
+        });
         app.MapPost("/api/matches/auto", async (HttpContext ctx, AutoMatchQueue auto) =>
         {
             // 全自动链路会在确认后直接物理落盘（渲染路径+冲突校验+执行整理），因此需要 match + organize 双权限，

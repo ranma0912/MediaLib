@@ -31,6 +31,8 @@ const orgLive = computed(() => orgTaskId.value ? store.progress[orgTaskId.value]
 const orgPercent = computed(() => orgLive.value?.percent ?? orgStatus.value?.progress ?? 0)
 const orgStage = computed(() => orgLive.value?.stage ?? orgStatus.value?.stage ?? '')
 const orgRunning = computed(() => !!orgTaskId.value && (!orgStatus.value || !['Completed','Canceling','Failed'].includes(orgStatus.value.state)))
+// 候选封面走同源白名单代理，避免浏览器直连外部图床失败
+const posterSrc = (url: string) => `/api/matches/poster?url=${encodeURIComponent(url)}`
 
 function toggleSelected(id: number, checked: boolean) {
   const next = new Set(selected.value)
@@ -290,6 +292,7 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
           </div>
           <div v-if="!candidates.length && !loading" class="empty">无候选。请检查外部 API 凭据与网络连接。</div>
           <div v-for="(c,i) in candidatePaging.paged.value" :key="i" class="card" style="box-shadow:none;margin-top:12px">
+            <div v-if="c.posterUrl" class="candidate-poster"><img :src="posterSrc(c.posterUrl)" :alt="c.title" loading="lazy" /></div>
             <div class="card-head"><strong>{{ c.title }}</strong><span class="tag" :class="c.confidence >= 85 ? 'ok' : 'warn'">{{ c.source }} · {{ c.confidence }}</span></div>
             <div class="kv small">
               <div class="k">原名 / 年份</div><div>{{ c.originalTitle || '—' }} / {{ c.year || '—' }}</div>
@@ -339,3 +342,8 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
     <FileNameRulesDialog v-if="rulesDialog" @close="rulesDialog=false" />
   </div>
 </template>
+<style scoped>
+/* 候选封面小图：置于片名上方，便于区分同名检索结果 */
+.candidate-poster { margin-bottom:8px; }
+.candidate-poster img { display:block; width:72px; height:104px; object-fit:cover; border-radius:4px; border:1px solid var(--line); background:var(--panel); }
+</style>

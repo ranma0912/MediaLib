@@ -28,6 +28,8 @@ async function exportResult() {
   } catch (e) { store.error(e) }
 }
 const statusLabel: Record<string, string> = { Organized: '已整理', Confirmed: '已确认', Pending: '待匹配', Unknown: '未知' }
+// 已确认作品封面从库内 blob 读取（按 work_id 一份）；无封面显示占位
+const posterSrc = (workId: number) => `/api/search/poster?workId=${workId}`
 
 // 点击检索结果行弹出作品档案详情；未匹配作品的行传入文件信息，给出提示而非空白弹窗。
 const dialog = ref<{ workId: number, row: any } | null>(null)
@@ -56,7 +58,12 @@ function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, ro
         <tbody>
           <tr v-for="r in data.items" :key="r.key" @click="openDetail(r)" style="cursor:pointer" title="点击查看作品档案详情">
             <td>{{ r.parsedTitle }}</td>
-            <td><div v-html="r.hitTitle || '—'"></div></td>
+            <td class="poster-cell">
+              <div v-if="r.hasPoster && r.workId" class="poster-frame"><img :src="posterSrc(r.workId)" :alt="r.hitTitle" loading="lazy" /></div>
+              <div v-else class="poster-placeholder">无封面</div>
+              <div v-html="r.hitTitle || '—'" class="poster-hit"></div>
+              <div class="muted small">{{ statusLabel[r.status] || r.status }}<template v-if="r.fileCount > 1"> · {{ r.fileCount }} 个文件</template></div>
+            </td>
             <td class="small">{{ r.releaseDate || '—' }}</td>
             <td class="small">{{ r.overview || '—' }}</td>
             <td class="small">{{ r.cast || '—' }}</td>
@@ -70,3 +77,11 @@ function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, ro
     <WorkDetailDialog v-if="dialog" :work-id="dialog.workId" :file-row="dialog.row" @close="dialog = null" />
   </div>
 </template>
+<style scoped>
+/* 命中片名列：封面在上（2:3）、命中片名与状态在下，整体居中 */
+.poster-cell { width: 132px; text-align: center; vertical-align: top; }
+.poster-frame { width: 84px; height: 126px; margin: 0 auto 8px; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: #eef0f4; }
+.poster-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.poster-placeholder { width: 84px; height: 126px; margin: 0 auto 8px; border: 1px dashed var(--line); border-radius: 5px; background: #fafbfc; color: #b6bdc9; display: flex; align-items: center; justify-content: center; font-size: 12px; }
+.poster-hit { font-weight: 600; line-height: 1.4; word-break: break-all; margin-bottom: 3px; }
+</style>

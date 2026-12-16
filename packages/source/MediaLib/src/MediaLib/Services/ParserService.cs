@@ -49,8 +49,7 @@ public sealed class ParserService
         var original = Path.GetFileNameWithoutExtension(path) ?? "";
         var normalized = Preprocess(path);
         var name = string.IsNullOrWhiteSpace(normalized) ? original : normalized;
-        var parent = Path.GetFileName(Path.GetDirectoryName(path) ?? "") ?? "";
-        var configured = TryConfiguredRules(name, parent, path);
+        var configured = TryConfiguredRules(name, path);
         return configured ?? ParseBuiltIn(path, name);
     }
 
@@ -89,9 +88,9 @@ public sealed class ParserService
         var original = Path.GetFileNameWithoutExtension(path) ?? "";
         var preprocessed = PreprocessWithTrace(path, out var matchedIgnoreRules);
         var name = string.IsNullOrWhiteSpace(preprocessed) ? original : preprocessed;
-        var parent = Path.GetFileName(Path.GetDirectoryName(path) ?? "") ?? "";
         // 与 Parse 使用完全相同的规则匹配路径，保证展示的命中规则与检索所用结果一致。
-        var configured = TryConfiguredRules(name, parent, path);
+        // 候选只允许来自文件名本身（含文件名内的分段），不含父目录信息。
+        var configured = TryConfiguredRules(name, path);
         var result = configured ?? ParseBuiltIn(path, name);
         var matchedParseRule = configured != null
             ? (result.MatchedRule ?? "配置规则")
@@ -142,7 +141,7 @@ public sealed class ParserService
     }
 
     /// <summary>按配置顺序逐条尝试，首个能提取出有效片名的规则立即生效。</summary>
-    private ParseResult TryConfiguredRules(string name, string parent, string path)
+    private ParseResult TryConfiguredRules(string name, string path)
     {
         foreach (var rule in Volatile.Read(ref _rules).Rules)
         {
@@ -183,7 +182,7 @@ public sealed class ParserService
 
             var candidates = new List<string>();
             AddCandidate(candidates, title);
-            if (parent.Length >= 2) AddCandidate(candidates, parent);
+            // 兜底只用文件名本身，不再用父目录名（如 source/Downloads）兜底，避免检索噪音与混淆。
             if (candidates.Count == 0) AddCandidate(candidates, Path.GetFileNameWithoutExtension(path) ?? name);
 
             var confidence = 0.70 + (title.Length >= 3 ? 0.12 : 0) + (episode.HasValue ? 0.10 : 0)
@@ -220,7 +219,6 @@ public sealed class ParserService
     /// <summary>内置启发式解析：配置规则全部未命中时兜底，保持历史行为不变。</summary>
     private ParseResult ParseBuiltIn(string path, string name)
     {
-        var parent = Path.GetFileName(Path.GetDirectoryName(path) ?? "") ?? "";
         var original = Path.GetFileNameWithoutExtension(path) ?? "";
         var tags = Tech.Matches(name).Select(m => m.Value).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         // 去掉末尾技术标签后的发布组后缀，如 AAC-LeagueWEB → AAC
@@ -314,7 +312,7 @@ public sealed class ParserService
             var field = bracketFields[i];
             if (!Tech.IsMatch(field) && !PureNumber.IsMatch(field) && !BracketSeason.IsMatch(field)) AddCandidate(candidates, field);
         }
-        if (parent.Length >= 2) AddCandidate(candidates, parent);
+        // 父目录不再作为候选；兜底仍取文件名分段，最后才用原始文件名。
         if (candidates.Count == 0) AddCandidate(candidates, original);
 
         var type = DetermineType(name, episode, year);

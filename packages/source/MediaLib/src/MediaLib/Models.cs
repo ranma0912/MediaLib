@@ -58,7 +58,8 @@ public sealed record CandidateRecord(
     List<PersonRecord> Cast,
     double Confidence,
     string Payload,
-    string ReleaseDate = null);
+    string ReleaseDate = null,
+    string PosterUrl = null);
 
 public sealed record EpisodeRecord(int? Season, int? Episode, string Title, string Overview, string ExternalId);
 public sealed record PersonRecord(string Name, string Character, string ExternalId);

@@ -82,7 +82,8 @@ public sealed class AnidbClient
                 titles.FirstOrDefault()?.Value, anime.Element("description")?.Value,
                 int.TryParse(anime.Element("year")?.Value, out var y) ? y : null,
                 int.TryParse(anime.Element("episodecount")?.Value, out var ec) ? ec : episodes.Count,
-                null, episodes, new(), 90, "{}", anime.Element("startdate")?.Value?.Trim());
+                null, episodes, new(), 90, "{}", anime.Element("startdate")?.Value?.Trim(),
+                anime.Element("picture")?.Value?.Trim());
         }
         catch { return null; }
     }
