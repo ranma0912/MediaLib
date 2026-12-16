@@ -55,12 +55,22 @@ public sealed class ParserService
     }
 
     /// <summary>按配置顺序执行忽略/替换规则，返回预处理后的文件名（不含扩展名）。</summary>
-    public string Preprocess(string path)
+    public string Preprocess(string path) => PreprocessWithTrace(path, out _);
+
+    /// <summary>与 Preprocess 同一套执行逻辑，额外返回按顺序命中的忽略/替换规则原文。</summary>
+    private string PreprocessWithTrace(string path, out List<string> matchedRules)
     {
         var name = Path.GetFileNameWithoutExtension(path) ?? "";
+        matchedRules = new List<string>();
         foreach (var rule in Volatile.Read(ref _ignoreRules).Rules)
         {
-            try { name = rule.Apply(name); }
+            try
+            {
+                // 链式规则：判断命中时基于当前（上一条处理过的）名称，与 Apply 顺序一致。
+                if (rule.IsMatch(name) && !matchedRules.Contains(rule.Text, StringComparer.Ordinal))
+                    matchedRules.Add(rule.Text);
+                name = rule.Apply(name);
+            }
             catch (RegexMatchTimeoutException)
             {
                 _logger.LogWarning("文件名忽略规则匹配超时，已跳过：{Rule}", rule.Text);
@@ -71,6 +81,24 @@ public sealed class ParserService
             }
         }
         return Regex.Replace(name, @"\s+", " ").Trim();
+    }
+
+    /// <summary>候选对照页用：汇总源文件名、规则处理后名称、命中规则与实际检索片名。全程只读，不改变解析行为。</summary>
+    public ParseTrace Trace(string path)
+    {
+        var original = Path.GetFileNameWithoutExtension(path) ?? "";
+        var preprocessed = PreprocessWithTrace(path, out var matchedIgnoreRules);
+        var name = string.IsNullOrWhiteSpace(preprocessed) ? original : preprocessed;
+        var parent = Path.GetFileName(Path.GetDirectoryName(path) ?? "") ?? "";
+        // 与 Parse 使用完全相同的规则匹配路径，保证展示的命中规则与检索所用结果一致。
+        var configured = TryConfiguredRules(name, parent, path);
+        var result = configured ?? ParseBuiltIn(path, name);
+        var matchedParseRule = configured != null
+            ? (result.MatchedRule ?? "配置规则")
+            : "内置解析（未命中配置规则）";
+        // 检索实际使用的是 parse.Candidates.Take(3)，这里如实展示前三条。
+        var searchTitles = result.Candidates.Take(3).ToList();
+        return new ParseTrace(original, preprocessed, matchedIgnoreRules, matchedParseRule, searchTitles);
     }
 
     private sealed record PatternRule(string Pattern, Regex Regex);

@@ -3,10 +3,15 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { api } from '../api/client'
 import { useAppStore } from '../stores/app'
 import Pager from '../components/Pager.vue'
+import FileNameRulesDialog from '../components/FileNameRulesDialog.vue'
 import { usePaging } from '../composables/usePaging'
 
 const store = useAppStore()
+// 文件名规则悬浮框：候选对照板块右上角按钮呼出
+const rulesDialog = ref(false)
 const pending = ref<any[]>([]), candidates = ref<any[]>([]), currentFile = ref<any>(null), title = ref('')
+// 文件名规则诊断：点击「检索候选」时随结果返回，展示用于检索的名称与命中规则
+const trace = ref<any>(null)
 const edits = ref<Record<string,string>>({}), loading = ref(false)
 const pendingPaging = usePaging(pending), candidatePaging = usePaging(candidates)
 const autoRunning = ref(false), autoResult = ref<any>(null)
@@ -113,10 +118,14 @@ async function skipOne(f: any) { await skipFiles([f.id]) }
 async function skipSelected() { await skipFiles([...selected.value]) }
 async function search(f: any, useTitle = false) {
   const override = useTitle ? (title.value || '').trim() : ''
-  currentFile.value = f; candidates.value = []; edits.value = {}; loading.value = true
+  currentFile.value = f; candidates.value = []; edits.value = {}; trace.value = null; loading.value = true
   // 从「检索候选」进入时清空输入框；从「重新检索」进入时保留并把输入片名传给后端
   if (!useTitle) title.value = ''
-  try { candidates.value = (await api.post('/api/matches/search', { fileId: f.id, title: override })).candidates || [] }
+  try {
+    const r = await api.post('/api/matches/search', { fileId: f.id, title: override })
+    candidates.value = r.candidates || []
+    trace.value = r.trace || null
+  }
   catch (e) { store.error(e) } finally { loading.value = false }
 }
 async function confirm(c: any) {
@@ -253,11 +262,32 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
         <Pager :total="pendingPaging.total.value" v-model:page="pendingPaging.page.value" :page-size="30" />
       </div>
       <div class="card">
-        <div class="card-head"><h3>候选对照</h3><button v-if="currentFile" class="btn" @click="currentFile=null">关闭</button></div>
+        <div class="card-head">
+          <h3>候选对照</h3>
+          <div class="toolbar" style="gap:6px">
+            <button class="btn" @click="rulesDialog=true">设置文件名规则</button>
+            <button v-if="currentFile" class="btn" @click="currentFile=null">关闭</button>
+          </div>
+        </div>
         <div v-if="!currentFile" class="empty">选择左侧文件，从 TMDB / AniDB 检索候选。</div>
         <template v-else>
           <div class="toolbar"><input v-model="title" class="grow" type="text" placeholder="可输入片名覆盖解析结果（回车检索）" @keyup.enter="search(currentFile, true)" /><button class="btn primary" :disabled="loading" @click="search(currentFile, true)">{{ loading ? '检索中…' : '重新检索' }}</button></div>
           <div class="path small muted">{{ currentFile.path }}</div>
+          <div v-if="trace" class="parse-trace small" style="margin-top:6px;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel)">
+            <div><span class="muted">经过文件名规则，用于检索的名称：</span>
+              <template v-if="trace.searchTitles && trace.searchTitles.length">
+                <code v-for="(t,i) in trace.searchTitles" :key="'st'+i">{{ t }}<span v-if="i < trace.searchTitles.length - 1"> · </span></code>
+              </template>
+              <span v-else class="muted">无可用片名</span>
+            </div>
+            <div style="margin-top:4px"><span class="muted">命中规则：</span>
+              <template v-if="trace.matchedIgnoreRules && trace.matchedIgnoreRules.length">
+                <span class="tag" v-for="(r,i) in trace.matchedIgnoreRules" :key="'ig'+i" style="margin-right:4px">忽略/替换 · {{ r }}</span>
+              </template>
+              <span v-else class="tag">忽略/替换 · 未命中</span>
+              <span class="tag warn" style="margin-left:4px">{{ trace.matchedParseRule }}</span>
+            </div>
+          </div>
           <div v-if="!candidates.length && !loading" class="empty">无候选。请检查外部 API 凭据与网络连接。</div>
           <div v-for="(c,i) in candidatePaging.paged.value" :key="i" class="card" style="box-shadow:none;margin-top:12px">
             <div class="card-head"><strong>{{ c.title }}</strong><span class="tag" :class="c.confidence >= 85 ? 'ok' : 'warn'">{{ c.source }} · {{ c.confidence }}</span></div>
@@ -306,5 +336,6 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
       </tbody></table>
       <Pager :total="confirmedPaging.total.value" v-model:page="confirmedPaging.page.value" :page-size="30" />
     </div>
+    <FileNameRulesDialog v-if="rulesDialog" @close="rulesDialog=false" />
   </div>
 </template>

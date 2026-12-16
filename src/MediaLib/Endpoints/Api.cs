@@ -431,8 +431,11 @@ public static class Api
             ctx.Require("match");
             var b = await Body(ctx);
             matches.SetCacheDays(cfg.Current.CacheTtlDays);
-            var items = await matches.SearchForFileAsync(L(b, "fileId"), S(b, "title"), ctx.RequestAborted);
-            return Ok(new { candidates = items }, ctx);
+            var fileId = L(b, "fileId");
+            var items = await matches.SearchForFileAsync(fileId, S(b, "title"), ctx.RequestAborted);
+            // 诊断信息仅供展示文件名规则命中情况，只读且不改变检索结果；match 权限(R2/R4)均可见。
+            var trace = await matches.TraceAsync(fileId);
+            return Ok(new { candidates = items, trace }, ctx);
         });
         app.MapPost("/api/matches/auto", async (HttpContext ctx, AutoMatchQueue auto) =>
         {
@@ -785,6 +788,20 @@ public static class Api
             return Ok(new { tmdbConfigured = tmdb.Configured, anidbConfigured = anidb.Configured }, ctx);
         });
 
+        // 文件名规则只读查询：待办文件页「设置文件名规则」悬浮框用，match 权限(R2/R4)即可读取。
+        // 返回原文（含注释），供展示与导入导出；写入仍走需 config 权限的 PUT /api/config。
+        app.MapGet("/api/parse/rules", (HttpContext ctx, ConfigService cfg, ParserService parser) =>
+        {
+            ctx.Require("match");
+            return Ok(new
+            {
+                rules = cfg.Current.Str("parse.rules"),
+                ignoreRules = cfg.Current.Str("parse.ignoreRules"),
+                ruleCount = parser.RuleCount,
+                ignoreRuleCount = parser.IgnoreRuleCount
+            }, ctx);
+        });
+
         // 保存前校验解析规则：语法错误或缺少 title 捕获组会在写库前被拒绝。
         app.MapPost("/api/config/validate-parse-rules", async (HttpContext ctx) =>
         {
@@ -804,9 +821,10 @@ public static class Api
         });
 
         // 配置解析规则后可直接预览命中情况，无需重新扫描文件。
+        // match 权限(R2/R4)：悬浮框中只读用户也可预览规则命中效果（纯只读，不写库）。
         app.MapPost("/api/parse/test", async (HttpContext ctx, ParserService parser) =>
         {
-            ctx.Require("config");
+            ctx.Require("match");
             var b = await Body(ctx);
             var path = S(b, "path", S(b, "fileName"));
             if (string.IsNullOrWhiteSpace(path))

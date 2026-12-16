@@ -37,6 +37,14 @@ public sealed record ParseResult(
     bool NeedConfirm,
     string MatchedRule = null);
 
+/// <summary>候选对照页展示用：文件名经规则处理后实际用于检索的名称与命中规则明细。</summary>
+public sealed record ParseTrace(
+    string OriginalName,
+    string Preprocessed,
+    List<string> MatchedIgnoreRules,
+    string MatchedParseRule,
+    List<string> SearchTitles);
+
 public sealed record CandidateRecord(
     string Source,
     string ExternalId,

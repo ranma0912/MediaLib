@@ -7,108 +7,6 @@ import ComboBox from '../components/ComboBox.vue'
 const store = useAppStore()
 const items = ref<any[]>([]), draft = ref<Record<string,string>>({}), tab = ref('scan')
 
-// 文件名解析预览：保存规则后可立即验证命中情况
-const parseTestPath = ref('[Lilith-Raws] Ishuzoku Reviewers - 08 [Baha][WEB-DL][1080p][AVC AAC][CHT][MKV].mkv')
-const parseTestResult = ref<any>(null), parseTesting = ref(false)
-const parseRuleIssues = ref<any[]>([]), ignoreRuleIssues = ref<any[]>([])
-async function testParse() {
-  if (!parseTestPath.value.trim()) return
-  parseTesting.value = true
-  try { parseTestResult.value = await api.post('/api/parse/test', { path: parseTestPath.value }) }
-  catch (e) { store.error(e) }
-  finally { parseTesting.value = false }
-}
-
-// 规则书写范本：点击可追加到规则文本框末尾，仍按行顺序生效。
-const parseRuleSamples = [
-  {
-    label: '字幕组 + 片名 - 集数',
-    file: '[Lilith-Raws] Ishuzoku Reviewers - 08 [Baha][WEB-DL][1080p].mkv',
-    pattern: String.raw`^\[[^\]【】()（）]{1,60}\]\s*(?<title>.+?)\s*[-–—\s]\s*(?<episode>\d{1,3})\s*(?:[\[【(（]|$)`
-  },
-  {
-    label: '双括号：组名 + 片名 + 集数',
-    file: '[DBD-Raws][进击的巨人 The Final Season][01][1080P].mkv',
-    pattern: String.raw`^\[[^\]【】()（）]{1,60}\]\s*\[(?<title>[^\[\]【】()（）]{2,120}?)(?:\s*S(?<season>\d{1,2}))?\]\s*\[(?<episode>\d{1,3})\]`
-  },
-  {
-    label: '标准季集 S01E02',
-    file: 'My.Show.S01E02.1080p.WEB-DL.mkv',
-    pattern: String.raw`^(?<title>.+?)\s*S(?<season>\d{1,2})[\s._-]*E(?<episode>\d{1,3})\b`
-  },
-  {
-    label: '中文第 N 集',
-    file: '[字幕组] 我的英雄学院 第 12 集 [1080p].mp4',
-    pattern: String.raw`^(?<title>.+?)\s*第\s*(?<episode>\d{1,3})\s*[集话期]`
-  },
-  {
-    label: '电影年份',
-    file: 'My.Own.Swordsman.2021.1080p.WEB-DL.mkv',
-    pattern: String.raw`^(?<title>.+?)\s*(?<year>(?:19|20)\d{2})\b`
-  }
-]
-function insertParseSample(pattern: string) {
-  const key = 'parse.rules'
-  const current = (draft.value[key] || '').trimEnd()
-  draft.value[key] = current ? `${current}\n${pattern}` : pattern
-  parseRuleIssues.value = []
-}
-
-// 忽略/替换规则范本：在解析前按顺序处理文件名。
-const ignoreRuleSamples = [
-  {
-    label: '忽略发布组名（字面）',
-    file: 'Lilith-Raws Ishuzoku Reviewers - 08 [Baha].mkv',
-    rule: 'Lilith-Raws =>',
-    effect: 'Ishuzoku Reviewers - 08 [Baha]'
-  },
-  {
-    label: '替换语言标记（字面）',
-    file: 'Movie.CHT.1080p.mkv',
-    rule: 'CHT => 简体',
-    effect: 'Movie.简体.1080p'
-  },
-  {
-    label: '删除开头方括号（正则）',
-    file: '[DBD-Raws][进击的巨人 The Final Season][01][1080P].mkv',
-    rule: String.raw`re:^\[[^\]]{1,60}\]\s* =>`,
-    effect: '[进击的巨人 The Final Season][01][1080P]'
-  },
-  {
-    label: '忽略视频来源标记（正则）',
-    file: 'My.Show.WEB-DL.1080p.mkv',
-    rule: String.raw`re:\.(WEB-DL|WEBRip|BDRip)\b =>`,
-    effect: 'My.Show.1080p'
-  }
-]
-// 完整范文：多条规则组合，可直接整套追加后按下方预览核对效果。
-const ignoreRulePreset = [
-  '# 完整范文：按行顺序处理，前一条的结果传给后一条',
-  'Lilith-Raws =>',
-  'CHT => 简体',
-  String.raw`re:^\[[^\]]*\]\s* =>`,
-  String.raw`re:\[(WEB-DL|WEBRip|BDRip)\] =>`,
-  String.raw`re:\.(WEB-DL|WEBRip|BDRip)\b =>`
-].join('\n')
-const ignorePresetInput = '[Lilith-Raws] Ishuzoku Reviewers - 08 [Baha][WEB-DL][1080p][CHT][MKV].mkv'
-const ignorePresetOutput = 'Ishuzoku Reviewers - 08 [Baha][1080p][简体][MKV]'
-function insertIgnorePreset() {
-  const key = 'parse.ignoreRules'
-  const current = (draft.value[key] || '').trimEnd()
-  draft.value[key] = current ? `${current}\n${ignoreRulePreset}` : ignoreRulePreset
-  ignoreRuleIssues.value = []
-}
-function insertIgnoreSample(rule: string) {
-  const key = 'parse.ignoreRules'
-  const current = (draft.value[key] || '').trimEnd()
-  draft.value[key] = current ? `${current}\n${rule}` : rule
-  ignoreRuleIssues.value = []
-}
-function clearRuleIssues(key: string) {
-  if (key === 'ignoreRules') ignoreRuleIssues.value = []
-  else parseRuleIssues.value = []
-}
-
 // 服务重启（仅 R4 可见本页）
 const restartInfo = ref<any>({ mode: 'process', serviceName: 'MediaLib' })
 const restartDialog = ref(false), restartForce = ref(false), restarting = ref(false), restartPhase = ref('')
@@ -231,44 +129,21 @@ const tabs = [
   { key: 'watch', label: '监控与队列参数', groups: ['watch', 'queue', 'exec'] },
   { key: 'ops', label: '认证与系统参数', groups: ['auth', 'ops'] }
 ]
+// 文件名规则（parse.rules / parse.ignoreRules）已迁至「待办文件 → 候选对照 → 设置文件名规则」悬浮框，
+// 系统设置不再展示这两项；parse.reparseOnChange 仍留本页。
+const fileNameRuleKeys = new Set(['parse.rules', 'parse.ignoreRules'])
 const visible = computed(() => {
   const groups = tabs.find(t => t.key === tab.value)?.groups || []
-  return items.value.filter(i => groups.includes(i.group))
+  return items.value.filter(i => groups.includes(i.group) && !fileNameRuleKeys.has(i.group + '.' + i.key))
 })
 async function load() {
   try {
     const cfg = await api.get('/api/config')
     items.value = cfg.items
     draft.value = Object.fromEntries(cfg.items.map((i: any) => [i.group + '.' + i.key, i.value || '']))
-    parseRuleIssues.value = []
-    ignoreRuleIssues.value = []
     store.pendingRestart = cfg.pendingRestart
     store.configVersion = cfg.version
   } catch (e) { store.error(e) }
-}
-async function validateParseRules(): Promise<boolean> {
-  if (!visible.value.some(i => i.group === 'parse' && i.key === 'rules')) { parseRuleIssues.value = []; return true }
-  try {
-    const r = await api.post('/api/config/validate-parse-rules', { rules: draft.value['parse.rules'] || '' })
-    parseRuleIssues.value = r.issues || []
-    if (!r.valid) {
-      store.notify(`文件名解析规则有 ${parseRuleIssues.value.length} 处错误，请修正后再保存`)
-      return false
-    }
-    return true
-  } catch (e) { store.error(e); return false }
-}
-async function validateIgnoreRules(): Promise<boolean> {
-  if (!visible.value.some(i => i.group === 'parse' && i.key === 'ignoreRules')) { ignoreRuleIssues.value = []; return true }
-  try {
-    const r = await api.post('/api/config/validate-ignore-rules', { rules: draft.value['parse.ignoreRules'] || '' })
-    ignoreRuleIssues.value = r.issues || []
-    if (!r.valid) {
-      store.notify(`文件名忽略规则有 ${ignoreRuleIssues.value.length} 处错误，请修正后再保存`)
-      return false
-    }
-    return true
-  } catch (e) { store.error(e); return false }
 }
 // 配置输入合规校验（与后端 ConfigValidator 同构）：key -> 错误说明
 const configIssues = ref<Record<string, string>>({})
@@ -340,8 +215,6 @@ async function save() {
     store.notify(`有 ${Object.keys(configIssues.value).length} 项配置不合规，已标红，请修正后再保存`)
     return
   }
-  if (!await validateParseRules()) return
-  if (!await validateIgnoreRules()) return
   const payload: Record<string,string> = {}
   for (const i of visible.value) {
     const key = i.group + '.' + i.key
@@ -401,70 +274,8 @@ onMounted(() => { load(); loadRestartInfo() })
             </div>
           </template>
           <template v-else-if="i.valueType === 'Lines'">
-            <textarea v-model="draft[i.group+'.'+i.key]" rows="8" style="width:100%;font-family:Consolas,Monaco,monospace" spellcheck="false" @input="clearRuleIssues(i.key)"></textarea>
-            <template v-if="i.group === 'parse' && i.key === 'rules'">
-              <div v-if="parseRuleIssues.length" class="banner error" style="margin-top:6px;margin-bottom:0">
-                <div><strong>规则校验未通过，保存已阻止：</strong></div>
-                <div v-for="(x, idx) in parseRuleIssues" :key="idx" style="margin-top:3px;word-break:break-all">
-                  第 {{ x.line }} 行：{{ x.message }} <code>{{ x.pattern }}</code>
-                </div>
-              </div>
-              <div class="small muted" style="margin-top:3px;line-height:1.6">
-                <strong>书写规范：</strong>每行一条 .NET 正则；从上到下按顺序尝试，首个提取出有效片名的规则生效，<code>#</code> 开头为注释。<br />
-                规则只匹配<strong>文件名（不含扩展名）</strong>，默认忽略大小写；<code>^</code> / <code>$</code> 可限定首尾。正则中的 <code>.</code>、<code>[</code>、<code>(</code> 等需转义，如 <code>\.</code>、<code>\[</code>。<br />
-                必须包含 <code>(?&lt;title&gt;...)</code>；可选 <code>(?&lt;season&gt;...)</code>、<code>(?&lt;episode&gt;...)</code>、<code>(?&lt;year&gt;...)</code>、<code>(?&lt;tags&gt;...)</code>。季/集/年只取捕获内容中的数字，标签按空白或逗号分隔。<br />
-                片名至少 2 个字符，且不能是纯数字或技术词；全部规则未命中时使用内置解析。
-              </div>
-              <div style="margin-top:8px;border:1px solid var(--line);border-radius:6px;padding:8px">
-                <div class="small"><strong>书写范本：</strong><span class="muted">点击「追加」可复制到上方规则框末尾，保存后按行顺序生效。</span></div>
-                <div v-for="(s, idx) in parseRuleSamples" :key="idx" style="margin-top:7px;border-top:1px dashed var(--line);padding-top:7px">
-                  <div class="small">
-                    <span class="tag" style="cursor:pointer;margin-right:6px" @click="insertParseSample(s.pattern)">＋追加</span>
-                    <strong>{{ s.label }}</strong>
-                    <span class="muted">例：{{ s.file }}</span>
-                  </div>
-                  <code style="display:block;white-space:pre-wrap;word-break:break-all;margin-top:3px;font-size:12px">{{ s.pattern }}</code>
-                </div>
-              </div>
-            </template>
-            <template v-else-if="i.group === 'parse' && i.key === 'ignoreRules'">
-              <div v-if="ignoreRuleIssues.length" class="banner error" style="margin-top:6px;margin-bottom:0">
-                <div><strong>规则校验未通过，保存已阻止：</strong></div>
-                <div v-for="(x, idx) in ignoreRuleIssues" :key="idx" style="margin-top:3px;word-break:break-all">
-                  第 {{ x.line }} 行：{{ x.message }} <code>{{ x.rule }}</code>
-                </div>
-              </div>
-              <div class="small muted" style="margin-top:3px;line-height:1.6">
-                <strong>书写规范：</strong>每行一条，<code>#</code> 开头为注释；在<strong>文件名解析前</strong>按顺序执行，上一条的结果传给下一条。<br />
-                字面模式 <code>关键字 =&gt; 替换词</code>：不区分大小写地删除或替换字面关键字，关键字按原样书写、无需转义；省略 <code>=&gt;</code> 等同于删除该关键字。<br />
-                正则模式 <code>re:正则 =&gt; 替换词</code>：按 .NET 正则替换，<code>.</code>、<code>[</code>、<code>(</code> 等元字符需转义为 <code>\.</code>、<code>\[</code>、<code>\(</code>；替换词支持 <code>$1</code>、<code>${name}</code> 捕获组引用。<br />
-                每条规则最多一个 <code>=&gt;</code>；关键字与替换词首尾空白会被忽略、长度各不超过 200 字符，替换词为空表示删除。保存时逐条校验，语法错误或非法引用会定位到具体行并阻止写库。
-              </div>
-              <div style="margin-top:8px;border:1px solid var(--line);border-radius:6px;padding:8px">
-                <div class="small"><strong>书写范本：</strong><span class="muted">点击「追加」可复制到上方规则框末尾，保存后按行顺序生效。</span></div>
-                <div v-for="(s, idx) in ignoreRuleSamples" :key="idx" style="margin-top:7px;border-top:1px dashed var(--line);padding-top:7px">
-                  <div class="small">
-                    <span class="tag" style="cursor:pointer;margin-right:6px" @click="insertIgnoreSample(s.rule)">＋追加</span>
-                    <strong>{{ s.label }}</strong>
-                  </div>
-                  <div class="small muted" style="margin-top:3px">处理前：{{ s.file }}</div>
-                  <code style="display:block;white-space:pre-wrap;word-break:break-all;margin-top:3px;font-size:12px">{{ s.rule }}</code>
-                  <div class="small" style="margin-top:3px">处理后：<code>{{ s.effect }}</code></div>
-                </div>
-                <div style="margin-top:9px;border-top:1px dashed var(--line);padding-top:8px">
-                  <div class="small">
-                    <span class="tag" style="cursor:pointer;margin-right:6px" @click="insertIgnorePreset">＋整套追加</span>
-                    <strong>完整范文</strong>
-                    <span class="muted">多条规则组合，适合直接照抄修改。</span>
-                  </div>
-                  <code style="display:block;white-space:pre-wrap;word-break:break-all;margin-top:4px;font-size:12px">{{ ignoreRulePreset }}</code>
-                  <div class="small muted" style="margin-top:4px">处理前：{{ ignorePresetInput }}</div>
-                  <div class="small" style="margin-top:3px">处理后：<code>{{ ignorePresetOutput }}</code></div>
-                  <div class="small muted" style="margin-top:3px">追加并保存后，可在下方「文件名解析预览」中核对实际结果。</div>
-                </div>
-              </div>
-            </template>
-            <div v-else class="small muted" style="margin-top:3px">每行一条文本配置；空行与 # 注释行会被忽略。</div>
+            <textarea v-model="draft[i.group+'.'+i.key]" rows="8" style="width:100%;font-family:Consolas,Monaco,monospace" spellcheck="false"></textarea>
+            <div class="small muted" style="margin-top:3px">每行一条文本配置；空行与 # 注释行会被忽略。源文件名解析规则与忽略/替换规则已移至「待办文件 → 候选对照 → 设置文件名规则」。</div>
           </template>
           <ComboBox v-else v-model="draft[i.group+'.'+i.key]"
             :options="optsOf(i.group + '.' + i.key, i.valueType)"
@@ -479,24 +290,6 @@ onMounted(() => { load(); loadRestartInfo() })
       </div>
       <div class="small muted" style="margin-top:14px">
         提示：扫描根使用 UNC 路径（如 \\server\share\media），服务端不接受映射盘符；网络监控缓冲区上限 64 KB；监控默认关闭，开启后对写入稳定的文件自动触发整理。
-      </div>
-    </div>
-
-    <div v-if="tab === 'template'" class="card" style="margin-top:16px">
-      <h3>文件名解析预览</h3>
-      <div class="small muted" style="margin-bottom:10px">
-        输入完整路径或仅文件名，使用当前已保存的忽略/替换规则与解析规则试解析；规则修改后请先保存并热加载。
-      </div>
-      <div class="toolbar">
-        <input v-model="parseTestPath" style="flex:1;min-width:320px" placeholder="输入待解析的源文件名" @keyup.enter="testParse" />
-        <button class="btn primary" :disabled="parseTesting" @click="testParse">{{ parseTesting ? '解析中…' : '解析预览' }}</button>
-      </div>
-      <div v-if="parseTestResult" class="small" style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
-        <div><strong>忽略/替换后文件名：</strong><code>{{ parseTestResult.preprocessed || '（空）' }}</code> <span class="muted">（当前生效 {{ parseTestResult.ignoreRuleCount }} 条）</span></div>
-        <div style="margin-top:4px"><strong>命中规则：</strong>{{ parseTestResult.result.matchedRule || '内置解析' }} <span class="muted">（当前生效 {{ parseTestResult.ruleCount }} 条）</span></div>
-        <div style="margin-top:4px"><strong>片名候选：</strong>{{ parseTestResult.result.candidates.join(' / ') || '无' }}</div>
-        <div style="margin-top:4px"><strong>类型/季/集/年份：</strong>{{ parseTestResult.result.type }} / {{ parseTestResult.result.season ?? '-' }} / {{ parseTestResult.result.episode ?? '-' }} / {{ parseTestResult.result.year ?? '-' }}</div>
-        <div style="margin-top:4px"><strong>技术标签：</strong>{{ parseTestResult.result.techTags.join('、') || '无' }}</div>
       </div>
     </div>
 
