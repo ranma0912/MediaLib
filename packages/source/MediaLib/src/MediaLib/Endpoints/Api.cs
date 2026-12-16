@@ -461,13 +461,23 @@ public static class Api
             if (string.IsNullOrWhiteSpace(id)) throw new AppException("E-PARAM", "缺少 taskId", 400);
             return Ok(new { cancelled = await auto.CancelAsync(id) }, ctx);
         });
-        app.MapPost("/api/matches/{id:long}/confirm", async (long id, HttpContext ctx, MatchService matches, AuthService auth) =>
+        // 手动确认即整理：确认入库后把该文件入队直接整理落盘；整理成功再联动同名待确认文件。
+        // 返回 taskId 供前端跟踪进度；自动检索链路与目录监控链路仍走各自的确认后整理，不经过此端点。
+        app.MapPost("/api/matches/{id:long}/confirm", async (long id, HttpContext ctx, MatchService matches, AuthService auth,
+            ConfirmOrganizeFlow flow, TaskQueue queue) =>
         {
             ctx.Require("match");
             var b = await Body(ctx);
-            var result = await matches.ConfirmAsync(id, Dict(b, "edits"), ctx.User.Identity.Name);
+            var user = ctx.User.Identity.Name;
+            var result = await matches.ConfirmAsync(id, Dict(b, "edits"), user);
             await auth.AuditAsync(ctx, "匹配确认", id.ToString(), "成功");
-            return Ok(result, ctx);
+            var workId = Convert.ToInt64(result.GetType().GetProperty("workId")?.GetValue(result) ?? 0);
+            var fileId = Convert.ToInt64(result.GetType().GetProperty("mediaFileId")?.GetValue(result) ?? 0);
+            if (!Permissions.Can(ctx.User.Role(), "organize"))
+                return Ok(new { result, taskId = "", note = "已确认入库；当前角色无整理权限，未自动整理" }, ctx);
+            var taskId = await queue.EnqueueAsync("Reorganize",
+                (c, ct) => flow.OrganizeAndFollowAsync(fileId, workId, user, c, ct), user, "confirm:" + fileId);
+            return Ok(new { result, taskId }, ctx);
         });
         app.MapPost("/api/matches/{id:long}/ignore", async (long id, HttpContext ctx, MatchService matches) =>
         {

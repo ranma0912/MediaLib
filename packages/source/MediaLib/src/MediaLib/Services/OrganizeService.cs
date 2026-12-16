@@ -67,6 +67,10 @@ public sealed class OrganizeService
               VALUES($p0,$p1,$p2,'Planned',$p3,0,$p4) RETURNING id",
             _cfg.Current.DefaultStrategy, Api.J(snapshot), now, user ?? "system", trigger ?? "manual"));
 
+        // 路径冲突的文件同样属于整理异常：退回待确认，不滞留在待整理列表
+        foreach (var conflict in drafts.Where(d => d.Conflict))
+            await RevertToPendingAsync(conflict.FileId, (string.IsNullOrEmpty(conflict.ErrorClass) ? "E-CONFLICT" : conflict.ErrorClass) + ":目标路径冲突/策略不满足");
+
         var executable = drafts.Where(d => !d.Conflict).ToList();
         ctx?.Report(0, "开始整理", 0, executable.Count);
         for (var i = 0; i < executable.Count; i++)
@@ -80,6 +84,7 @@ public sealed class OrganizeService
                 report.OrganizeFailed++;
                 await _db.ExecuteAsync("INSERT INTO task_logs(task_id,task_type,level,message,file,error_code,created_at) VALUES($p0,'Reorganize','Error',$p1,$p2,'E-LOCK',$p3)",
                     ctx?.TaskId ?? batchId.ToString(), "执行锁超时，已跳过", d.SourcePath, Db.NowText());
+                await RevertToPendingAsync(d.FileId, "E-LOCK:执行锁超时");
                 continue;
             }
             try
@@ -118,6 +123,8 @@ public sealed class OrganizeService
                 var cls = ex is AppException ae ? ae.ErrorClass : "E-FILE";
                 await _db.ExecuteAsync("INSERT INTO task_logs(task_id,task_type,level,message,file,error_code,created_at) VALUES($p0,'Reorganize','Error',$p1,$p2,$p3,$p4)",
                     ctx?.TaskId ?? batchId.ToString(), ex.Message, d.SourcePath, cls, Db.NowText());
+                // 整理异常退回：仅仍在 Confirmed 节点的文件退回待确认（E-STAGE 已被其它链路推进的不误伤）
+                await RevertToPendingAsync(d.FileId, cls + ":" + ex.Message);
             }
             finally { gate.Release(); }
             ctx?.Report((i + 1) * 100 / Math.Max(1, executable.Count), $"整理 {i + 1}/{executable.Count}", i + 1, executable.Count);
@@ -130,5 +137,29 @@ public sealed class OrganizeService
         await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'直接整理',$p1,$p2,$p3)",
             user ?? "system", batchId, state, Db.NowText());
         return report;
+    }
+
+    /// <summary>
+    /// 整理异常退回：把单个文件从已确认节点退回待确认节点，使其从「待整理列表」消失、
+    /// 重新出现在「待确认列表」供重新检索确认。用 flow_stage='Confirmed' 作节点守卫，
+    /// 避免并发下已被其它链路推进（E-STAGE，例如物理已落盘）的文件被误伤。
+    /// 同时清除该文件的 Selected 匹配记录，避免旧作品信息干扰二次确认。
+    /// </summary>
+    public async Task<bool> RevertToPendingAsync(long fileId, string reason)
+    {
+        var now = Db.NowText();
+        // 节点守卫：仅仍处 Confirmed 的文件才退回
+        var n = await _db.ExecuteAsync(
+            "UPDATE media_files SET flow_stage='Pending',match_state='Pending',updated_at=$p0 WHERE id=$p1 AND flow_stage='Confirmed'",
+            now, fileId);
+        if (n <= 0) return false;
+        // 清除已选匹配记录，使文件回到待确认可重新检索（作品档案 work 本身保留，供档案页追溯）
+        await _db.ExecuteAsync(
+            "UPDATE match_records SET state='Ignored',user_confirmed=0 WHERE media_file_id=$p0 AND state='Selected'", fileId);
+        await _db.ExecuteAsync("INSERT INTO task_logs(task_id,task_type,level,message,file,error_code,created_at) VALUES($p0,'Reorganize','Error',$p1,$p2,'E-REVERT',$p3)",
+            "revert", $"整理异常已退回待确认：{reason}", fileId.ToString(), now);
+        await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'整理异常退回待确认',$p1,$p2,$p3)",
+            "system", fileId, reason, now);
+        return true;
     }
 }
