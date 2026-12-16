@@ -272,6 +272,14 @@ CREATE TABLE IF NOT EXISTS works (
  UNIQUE(source, external_id)
 );
 CREATE INDEX IF NOT EXISTS ix_works_title ON works(title);
+-- 已确认作品封面：按 work_id 一份（works 本身 UNIQUE(source,external_id)），w185 小图以 BLOB 入库
+CREATE TABLE IF NOT EXISTS work_posters (
+ work_id INTEGER PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
+ content_type TEXT NOT NULL DEFAULT 'image/jpeg',
+ image BLOB NOT NULL,
+ source_url TEXT,
+ fetched_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS episodes (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,

@@ -97,6 +97,7 @@ builder.Services.AddSingleton<AnidbClient>();
 builder.Services.AddSingleton<MatchService>();
 builder.Services.AddSingleton<FlowService>();
 builder.Services.AddSingleton<CatalogService>();
+builder.Services.AddSingleton<PosterService>();
 builder.Services.AddSingleton<SearchService>();
 builder.Services.AddSingleton<PlanService>();
 builder.Services.AddSingleton<SuppressRegistry>();

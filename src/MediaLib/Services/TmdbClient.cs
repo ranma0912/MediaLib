@@ -132,7 +132,8 @@ public sealed class TmdbClient
                 list.Add(new CandidateRecord("TMDB", $"{kind}:{id}", name,
                     GetStr(item, "original_title") ?? GetStr(item, "original_name"),
                     GetStr(item, "overview"), GetYear(date),
-                    null, null, new(), new(), Math.Min(99, score), item.GetRawText(), date));
+                    null, null, new(), new(), Math.Min(99, score), item.GetRawText(), date,
+                    PosterUrl(GetStr(item, "poster_path"))));
             }
         }
         return list.OrderByDescending(x => x.Confidence).ToList();
@@ -182,10 +183,14 @@ public sealed class TmdbClient
             root.TryGetProperty("number_of_episodes", out var nec) ? nec.GetInt32() : (int?)null,
             root.TryGetProperty("number_of_seasons", out var nse) ? nse.GetInt32() : (int?)null,
             episodes, cast, 95, root.GetRawText(),
-            GetStr(root, searchType == "tv" ? "first_air_date" : "release_date"));
+            GetStr(root, searchType == "tv" ? "first_air_date" : "release_date"),
+            PosterUrl(GetStr(root, "poster_path")));
     }
 
     public static string GetStr(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    /// <summary>TMDB 海报小图（w92）；无海报路径时返回 null，前端不显示占位。</summary>
+    private static string PosterUrl(string path) => !string.IsNullOrEmpty(path) && path.StartsWith('/')
+        ? "https://image.tmdb.org/t/p/w92" + path : null;
     private static int? GetYear(string date) => DateTime.TryParse(date, out var d) ? d.Year : null;
     private static double Similarity(string a, string b)
     {

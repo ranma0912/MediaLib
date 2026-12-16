@@ -8,7 +8,8 @@ public sealed class SearchService
 {
     private readonly Db _db;
     private readonly ParserService _parser;
-    public SearchService(Db db, ParserService parser) { _db = db; _parser = parser; }
+    private readonly PosterService _posters;
+    public SearchService(Db db, ParserService parser, PosterService posters) { _db = db; _parser = parser; _posters = posters; }
 
     public async Task<object> SearchAsync(string q, string type, int? year, string container, string volume,
         string status, string actor, int page, int size, string sort)
@@ -145,10 +146,13 @@ public sealed class SearchService
             _ => groups
         };
         var total = groups.Count;
-        var items = groups.Skip((page - 1) * size).Take(size).Select(g => new Dictionary<string, object>
+        var paged = groups.Skip((page - 1) * size).Take(size).ToList();
+        var posterIds = await _posters.ExistingIdsAsync(paged.Select(g => g.WorkId));
+        var items = paged.Select(g => new Dictionary<string, object>
         {
             ["key"] = g.Key,
             ["workId"] = g.WorkId,
+            ["hasPoster"] = posterIds.Contains(g.WorkId),
             ["parsedTitle"] = g.ParsedTitle,
             ["hitTitle"] = Highlight(g.HitTitle, q),
             ["overview"] = Highlight(Truncate(g.Overview, 180), q),

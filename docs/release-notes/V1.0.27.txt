@@ -1,0 +1,31 @@
+V1.0.27 封面入库与检索优化版
+========================================
+
+一、新增
+- 已确认作品封面 BLOB 入库：新增 `work_posters` 表（work_id 主键、外键关联 works，content_type/image/source_url/fetched_at），按 `work_id` 一份存储 w185 封面小图。works 表本身 `UNIQUE(source, external_id)`，天然保证同一影片/剧集只有一份；`INSERT ... ON CONFLICT(work_id) DO NOTHING` 幂等，同名联动复用首发作品不会重复抓取或存储。
+- 新增 `PosterService`（src/MediaLib/Services/PosterService.cs）：确认作品后下载封面并按 work_id 入库；TMDB 由展示用 w92 提升到 w185 且走配置的具名代理客户端，AniDB 取原图走默认客户端；单张上限 2MB、超时 15 秒，全程 best-effort，图床失败不影响匹配确认主流程（保留占位）。另提供按 work_id 批量判定是否已有封面的查询与 BLOB 读取方法。
+- 媒体检索页「命中片名」列展示封面：该单元格内为「封面在上（固定 2:3 容器，object-fit:cover）+ 命中片名 + 状态·文件数」水平居中；列头与其余列不变，第一列「片名」仍为纯文字；无入库封面显示浅色占位框。仅对本次确认后新入库的作品显示封面，存量作品不回填。
+- 新增只读端点 `GET /api/search/poster?workId=`（view 权限）：从 work_posters 读 BLOB 同源返回，带 Cache-Control 缓存 1 天；`/api/search/works` 响应新增 `hasPoster` 布尔字段供前端判断是否显示封面。
+
+二、修复
+- 修复候选对照「用于检索的名称」带 `· source` 尾巴的混淆：根因是解析时把父目录名作为兜底检索候选（生产库文件均在 `D:\mtest\source\`，父目录名为 source），既展示为第二条候选又真的参与检索。本次移除父目录兜底，展示与检索都只保留文件名修正/解析出的候选、不含任何目录信息；TMDB 搜索原生覆盖原名/译名/also known as，AniDB 用标题转储匹配别名，两源均无结果时直接返回空候选交人工检索，不再拿目录名兜底。
+- 候选项新增封面小图：CandidateRecord 增加 PosterUrl 字段（TMDB poster_path 拼 w92、AniDB 取 `<picture>`），`/api/matches/search` 响应返回 posterUrl；前端候选卡片在片名上方展示 72×104 封面（无海报不显示）。新增同源白名单代理 `GET /api/matches/poster?url=`（仅允许 image.tmdb.org / anidb.net 等图床并校验跳转后主机，view 权限），避免浏览器直连外部图床失败。
+
+三、变更
+- 后端：`Db.Schema.Sql` 新增 work_posters 表（旧库启动时 CREATE TABLE IF NOT EXISTS 幂等建立，无数据迁移）；`Program.cs` 注册 PosterService 单例；`MatchService` 构造函数注入 PosterService，ConfirmAsync 在 Upsert 成功后调用封面入库；`SearchService` 注入 PosterService 并在 works 检索响应增加 hasPoster；`Api.cs` 新增两个 GET 端点。
+- 前端：新增 `web/src/views/Search.vue` 命中片名列封面展示与 scoped 样式；`web/src/views/Matches.vue` 候选卡片封面展示与同源代理调用（上一版未发布改动，本版一并交付）。
+- 权限：新增端点均为 view 级别只读（与检索同级），不改变写权限划分；6 个部署脚本、appsettings 配置项、端口（5080）均无改动。
+
+四、升级注意事项
+- 本次含数据库 schema 新增（work_posters 表），旧库首次启动由 `CREATE TABLE IF NOT EXISTS` 自动建立，无需手工改库；该表为空不影响既有数据，app_data 目录不得删除。
+- 存量已确认作品不回填封面：升级后只有新确认的作品会抓取并入库封面、在媒体检索显示；老作品仍显示占位，属预期行为。
+- 须整包升级，生产环境禁止单独替换 DLL 热修复；升级前彻底停止旧服务/进程再解压覆盖（Windows 文件锁定会导致主 DLL 未替换）。
+- 本次前端 Search/Matches 页均有变化，更新完成后若浏览器仍显示旧界面，请关闭标签页重新打开以加载新 JS chunk。
+- 封面入库依赖图床可达：TMDB 走 tmdb.proxyUrl 代理、AniDB 走默认客户端；图床不可达时封面留空但不影响检索与整理。w185 单图约 20~60KB，273 部满量约 6~16MB，随库备份同步。
+- 依赖与部署方式不变（.NET 10 ASP.NET Core Runtime 主服务 + .NET 10 Windows Desktop Runtime 托盘，默认 http://0.0.0.0:5080）。
+
+五、验证记录
+- 后端 `dotnet build -c Release` 0 错误 0 警告（禁用 SourceLink/SCM 查询规避仓库哈希校验）；前端 `npm run build` 通过，新入口 chunk Search-BM4JduTa.js / Search-DjZGP1MI.css，无旧 chunk 残留。
+- 8050 隔离环境验证（生产库副本）：启动时 work_posters 表自动建立（5 列、初始 0 行）；确认候选（TMDB 防风少年 / workId 27）后入库 1 行 image/jpeg、22160 字节、source_url 为 image.tmdb.org/t/p/w185（确为 w185 非 w92）；该作品下 15 条同名联动 Selected 记录但封面仅 1 行，按 work_id 去重生效；`GET /api/search/poster?workId=27` 返回 200 image/jpeg 22160 字节（JPEG magic ffd8ff、Cache-Control 正确），不存在的 workId 返回 404；`/api/search/works` 中 workId 27 的 hasPoster=true、其余存量作品 hasPoster=false（不回填）。测试服务已停止、8050 已释放、隔离目录与临时文件已删除。
+- wwwroot 从干净 web/dist 重建四处（含 .br/.gz），index.html 入口引用存在；发布包/源码包含新增 PosterService.cs 与全部改动源码。
+- 生产 5080 全程未升级、未触碰，升级由用户手动操作。

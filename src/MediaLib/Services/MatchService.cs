@@ -12,9 +12,10 @@ public sealed class MatchService
     private readonly TmdbClient _tmdb;
     private readonly AnidbClient _anidb;
     private readonly CatalogService _catalog;
+    private readonly PosterService _posters;
 
-    public MatchService(Db db, ParserService parser, TmdbClient tmdb, AnidbClient anidb, CatalogService catalog)
-    { _db = db; _parser = parser; _tmdb = tmdb; _anidb = anidb; _catalog = catalog; }
+    public MatchService(Db db, ParserService parser, TmdbClient tmdb, AnidbClient anidb, CatalogService catalog, PosterService posters)
+    { _db = db; _parser = parser; _tmdb = tmdb; _anidb = anidb; _catalog = catalog; _posters = posters; }
 
     /// <summary>候选对照页用：只读返回该文件经文件名规则处理后的检索名称与命中规则明细。</summary>
     public async Task<ParseTrace> TraceAsync(long fileId)
@@ -30,7 +31,11 @@ public sealed class MatchService
         if (file == null) throw new AppException("E-FILE", "文件不存在", 404);
         var parse = _parser.Parse((string)file["path"]);
         var overridden = !string.IsNullOrWhiteSpace(titleOverride);
-        var titles = overridden ? new[] { titleOverride } : parse.Candidates.Take(3);
+        // 只使用文件名修正/解析出的候选（已不含父目录），TMDB 搜索原生覆盖原名/译名/also known as，
+        // AniDB 用标题转储做别名匹配；若两源均无结果，直接返回空列表交人工检索，不再拿目录名兜底。
+        var titles = (overridden ? new[] { titleOverride } : parse.Candidates.Take(3))
+            .Where(t => !string.IsNullOrWhiteSpace(t)).Take(3).ToList();
+        if (titles.Count == 0) return new();
         // 手工输入片名时按输入文本重新判断剧集数/年份：原文件名可能带集数（如 "- 08"），
         // 但用户输入的可能是电影名，沿用旧解析会把检索限定成 tv 导致查不到。
         var searchParse = overridden ? _parser.Parse(titleOverride) : parse;
@@ -72,6 +77,7 @@ public sealed class MatchService
         {
             recordId = ids.TryGetValue(c.Source + "|" + c.ExternalId, out var rid) ? rid : 0,
             source = c.Source, externalId = c.ExternalId, title = c.Title, originalTitle = c.OriginalTitle,
+            posterUrl = c.PosterUrl,
             overview = Truncate(c.Overview, 220), year = c.Year, episodeCount = c.EpisodeCount,
             cast = c.Cast.Take(8).Select(p => new { p.Name, p.Character }), confidence = Math.Round(c.Confidence, 1)
         }).Cast<object>().ToList();
@@ -178,6 +184,8 @@ public sealed class MatchService
             throw new AppException("E-STAGE", "该文件当前节点不允许确认匹配（仅待办节点可确认）", 409);
         var catalog = new CatalogService(_db);
         var workId = await catalog.UpsertAsync(rec, fileId, edits != null && edits.Count > 0);
+        // 已确认作品封面入库（w185 / 按 work_id 一份）。失败不影响确认，最慢 15s；不同步等待到 UI 之外。
+        await _posters.EnsureAsync(workId, rec.Source, rec.PosterUrl);
         await _db.ExecuteAsync(@"UPDATE match_records SET work_id=$p0,state='Selected',user_confirmed=1,user_edited=$p1,
             payload=COALESCE($p2,payload) WHERE id=$p3", workId, edits?.Count > 0 ? 1 : 0,
             edits?.Count > 0 ? JsonSerializer.Serialize(rec) : null, recordId);
