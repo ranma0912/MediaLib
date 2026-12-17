@@ -1,0 +1,6 @@
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0\win-x64\publish\MediaLibTray.exe
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0\win-x64\publish\MediaLibTray.dll
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0\win-x64\publish\MediaLibTray.deps.json
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0\win-x64\publish\MediaLibTray.runtimeconfig.json
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0\win-x64\publish\MediaLibTray.pdb
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0\win-x64\publish\System.ServiceProcess.ServiceController.dll

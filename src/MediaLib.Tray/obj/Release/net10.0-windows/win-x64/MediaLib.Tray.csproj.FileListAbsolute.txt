@@ -1,0 +1,17 @@
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0-windows\win-x64\MediaLibTray.exe
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0-windows\win-x64\MediaLibTray.deps.json
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0-windows\win-x64\MediaLibTray.runtimeconfig.json
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0-windows\win-x64\MediaLibTray.dll
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0-windows\win-x64\MediaLibTray.pdb
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\bin\Release\net10.0-windows\win-x64\System.ServiceProcess.ServiceController.dll
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\obj\Release\net10.0-windows\win-x64\MediaLib.Tray.csproj.AssemblyReference.cache
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\obj\Release\net10.0-windows\win-x64\MediaLib.Tray.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\obj\Release\net10.0-windows\win-x64\MediaLib.Tray.AssemblyInfoInputs.cache
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\obj\Release\net10.0-windows\win-x64\MediaLib.Tray.AssemblyInfo.cs
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\obj\Release\net10.0-windows\win-x64\MediaLib.Tray.csproj.CoreCompileInputs.cache
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\obj\Release\net10.0-windows\win-x64\MediaLib.7071407A.Up2Date
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\obj\Release\net10.0-windows\win-x64\MediaLibTray.dll
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\obj\Release\net10.0-windows\win-x64\refint\MediaLibTray.dll
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\obj\Release\net10.0-windows\win-x64\MediaLibTray.pdb
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\obj\Release\net10.0-windows\win-x64\MediaLib.Tray.genruntimeconfig.cache
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib.Tray\obj\Release\net10.0-windows\win-x64\ref\MediaLibTray.dll
