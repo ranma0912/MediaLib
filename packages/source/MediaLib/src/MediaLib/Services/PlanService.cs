@@ -15,6 +15,20 @@ public sealed class PlanService
     public PlanService(Db db, ConfigService cfg, ParserService parser) { _db = db; _cfg = cfg; _parser = parser; }
 
     /// <summary>
+    /// 集号渲染：整数 → D2（8→"08"，无后缀）；.5 → 整数部分 + Part2 变量（8.5→"08" + " Part2"）。
+    /// 其它小数保留小数形式避免丢信息。注意 double 不能用 D2 格式，须先取整数部分。
+    /// </summary>
+    private static (string Episode, string Part) FormatEpisode(double? ep)
+    {
+        if (!ep.HasValue) return ("", "");
+        var whole = (long)Math.Floor(ep.Value);
+        var frac = ep.Value - whole;
+        if (frac >= 0.499 && frac <= 0.501) return (whole.ToString("D2"), " Part2");
+        if (frac < 0.001) return (whole.ToString("D2"), "");
+        return (ep.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture), "");
+    }
+
+    /// <summary>
     /// 只读计算目标路径与冲突：供直接整理（手动/自动/监控）与前端预览共用。
     /// 不写 plan_sets / reorganize_plans，不改变 flow_stage，磁盘零写入。
     /// </summary>
@@ -54,11 +68,12 @@ public sealed class PlanService
                 result.Add(draft); continue;
             }
             var parsed = _parser.Parse(src);
+            var (epText, partText) = FormatEpisode(parsed.Episode);
             var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["title"] = (string)work["title"], ["original_title"] = work["original_title"] as string ?? "",
                 ["year"] = work["year"]?.ToString() ?? "", ["season"] = parsed.Season?.ToString("D2") ?? "01",
-                ["episode"] = parsed.Episode?.ToString("D2") ?? "", ["episode_title"] = "",
+                ["episode"] = epText, ["part"] = partText, ["episode_title"] = "",
                 ["episode_count"] = work["episode_count"]?.ToString() ?? "", ["resolution"] = parsed.TechTags.FirstOrDefault(t => Regex.IsMatch(t, "^\\d+p$", RegexOptions.IgnoreCase)) ?? "",
                 ["source"] = parsed.TechTags.FirstOrDefault(t => Regex.IsMatch(t, "Rip|BluRay|WEB", RegexOptions.IgnoreCase)) ?? "",
                 ["ext"] = PathUtil.Ext(src)
@@ -136,11 +151,12 @@ public sealed class PlanService
         {
             var src = (string)r["path"];
             var parsed = _parser.Parse(src);
+            var (epText, partText) = FormatEpisode(parsed.Episode);
             var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["title"] = (string)r["title"], ["original_title"] = r["original_title"] as string ?? "",
                 ["year"] = r["year"]?.ToString() ?? "", ["season"] = parsed.Season?.ToString("D2") ?? "01",
-                ["episode"] = parsed.Episode?.ToString("D2") ?? "", ["episode_title"] = r["sample_episode_title"] as string ?? "",
+                ["episode"] = epText, ["part"] = partText, ["episode_title"] = r["sample_episode_title"] as string ?? "",
                 ["episode_count"] = r["episode_count"]?.ToString() ?? "",
                 ["resolution"] = parsed.TechTags.FirstOrDefault(t => Regex.IsMatch(t, "^\\d+p$", RegexOptions.IgnoreCase)) ?? "",
                 ["source"] = parsed.TechTags.FirstOrDefault(t => Regex.IsMatch(t, "Rip|BluRay|WEB", RegexOptions.IgnoreCase)) ?? "",

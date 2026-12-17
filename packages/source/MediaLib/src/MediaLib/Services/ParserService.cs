@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using MediaLib.Config;
 using MediaLib.Models;
@@ -7,18 +8,23 @@ namespace MediaLib.Services;
 /// <summary>FR-02：文件名与父目录线索提取。配置规则优先，内置启发式解析兜底。</summary>
 public sealed class ParserService
 {
-    private static readonly Regex SeasonEpisode = new(@"(?:S(?<s>\d{1,2})[\s._-]*)?(?:E|EP)(?<e>\d{1,3})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex SeasonExplicit = new(@"S(?<s>\d{1,2})\s*E(?<e>\d{1,3})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex ChineseEpisode = new(@"第\s*(?<e>\d{1,3})\s*[集话期]", RegexOptions.Compiled);
+    // 集数：1-4 位整数或小数（8.5 = 第 8 集下半 Part2）。小数由 ignoreRules 的 Part 映射规则产生，
+    // 引擎只负责正确识别捕获组中的小数，不写死任何 "Part 2 => .5" 语义。
+    private const string Ep = @"\d{1,4}(?:\.\d+)?";
+    private static readonly Regex SeasonEpisode = new(@"(?:S(?<s>\d{1,2})[\s._-]*)?(?:E|EP)(?<e>" + Ep + @")", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex SeasonExplicit = new(@"S(?<s>\d{1,2})\s*E(?<e>" + Ep + @")", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex ChineseEpisode = new(@"第\s*(?<e>" + Ep + @")\s*[集话期]", RegexOptions.Compiled);
+    // 点分隔命名：片名.100.1080p.WEB-DL...，集数后面紧跟分辨率/编码等技术参数（需后视锁定）。
+    private static readonly Regex DottedEpisode = new(@"(?<![0-9])(?<e>" + Ep + @")(?=[\s._-]+(?:\d{3,4}[pPiI]|[24][kK]|WEB|H[\s._-]?26[45]|x26[45]|HEVC|AVC|BDRip|BluRay|AAC|DDP|FLAC))", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     // 字幕组常见写法：[组名] 片名 - 08 [标签...] 或 [组名] 片名 08 [标签...]
-    // 正文末尾的裸数字即集数；用后顾断言避免命中年份中间，\d{1,3} 避免命中 4 位分辨率
-    private static readonly Regex TrailingNumberEpisode = new(@"(?<![0-9])(?<e>\d{1,3})\s*$", RegexOptions.Compiled);
+    // 正文末尾的裸数字即集数；用后顾断言避免命中年份中间，\d{1,4} 支持四位集数与小数
+    private static readonly Regex TrailingNumberEpisode = new(@"(?<![0-9])(?<e>" + Ep + @")\s*$", RegexOptions.Compiled);
     private static readonly Regex Year = new(@"(?<!\d)(19|20)\d{2}(?!\d)", RegexOptions.Compiled);
     private static readonly Regex Tech = new(@"\b(2160p|1080p|720p|480p|4K|HDR|HDR10|HEVC|AVC|10bit|8bit|H264|H265|x264|x265|WEB-DL|WEBRip|WEB|BDRip|BluRay|DVDRip|REMUX|FLAC|AAC|AC3|EAC3|DDP|CHS|CHT|GB|BIG5|MKV|MP4|MOV|AVI|TS|M2TS|VOB|RMVB|FLV|WMV|Baha|思考|字幕组|压制组)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex Bracket = new(@"[\[【(（]([^\]】)）]{1,60})[\]】)）]", RegexOptions.Compiled);
 
     private static readonly Regex BracketSeason = new(@"(?<!\d)S(?<s>\d{1,2})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex PureNumber = new(@"^\d{1,3}$", RegexOptions.Compiled);
+    private static readonly Regex PureNumber = new(@"^" + Ep + @"$", RegexOptions.Compiled);
     // 技术标签后紧跟的发布组后缀，如 AAC-LeagueWEB / H264-Group：去掉 "-组名" 部分，避免污染片名
     private static readonly Regex ReleaseSuffix = new(@"(?:2160p|1080p|720p|480p|4K|WEB-DL|WEBRip|BDRip|BluRay|DVDRip|REMUX|H264|H265|x264|x265|HEVC|AAC|FLAC|AC3|EAC3|DDP|10bit)-(?<g>[A-Za-z][A-Za-z0-9]*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
@@ -160,7 +166,7 @@ public sealed class ParserService
             if (!IsUsableTitle(title)) continue;
 
             var season = CaptureInt(match, "season");
-            var episode = CaptureInt(match, "episode");
+            var episode = CaptureDouble(match, "episode");
             var year = CaptureInt(match, "year");
             if (year.HasValue && (year < 1900 || year > 2099)) year = null;
             if (year == null)
@@ -202,6 +208,16 @@ public sealed class ParserService
         return int.TryParse(digits, out var value) ? value : null;
     }
 
+    private static double? CaptureDouble(Match match, string group)
+    {
+        if (!match.Groups[group].Success) return null;
+        var num = Regex.Match(match.Groups[group].Value, @"\d{1,4}(?:\.\d+)?").Value;
+        return double.TryParse(num, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : null;
+    }
+
+    private static double? ParseEpisode(string value) =>
+        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
+
     private static bool IsUsableTitle(string value) =>
         value.Length >= 2 && !PureNumber.IsMatch(value) && !Tech.IsMatch(value);
 
@@ -211,7 +227,7 @@ public sealed class ParserService
         if (value.Length >= 2 && !candidates.Contains(value, StringComparer.OrdinalIgnoreCase)) candidates.Add(value);
     }
 
-    private static string DetermineType(string name, int? episode, int? year) =>
+    private static string DetermineType(string name, double? episode, int? year) =>
         episode != null ? (LooksAnime(name) ? "anime" : "tv")
         : LooksAnime(name) ? "anime"
         : year != null ? "movie" : "unknown";
@@ -230,31 +246,41 @@ public sealed class ParserService
         var body = Bracket.Replace(name, " ");
         body = Regex.Replace(body, @"[._]+", " ").Trim();
 
-        var season = (int?)null; int? episode = null;
+        var season = (int?)null; double? episode = null;
         var sm = SeasonExplicit.Match(body);
-        if (sm.Success) { season = int.Parse(sm.Groups["s"].Value); episode = int.Parse(sm.Groups["e"].Value); }
+        if (sm.Success) { season = int.Parse(sm.Groups["s"].Value); episode = ParseEpisode(sm.Groups["e"].Value); }
         else
         {
             var em = SeasonEpisode.Match(body);
-            if (em.Success) { if (em.Groups["s"].Success) season = int.Parse(em.Groups["s"].Value); episode = int.Parse(em.Groups["e"].Value); }
+            if (em.Success) { if (em.Groups["s"].Success) season = int.Parse(em.Groups["s"].Value); episode = ParseEpisode(em.Groups["e"].Value); }
         }
         if (episode == null)
         {
             var cm = ChineseEpisode.Match(body);
-            if (cm.Success) episode = int.Parse(cm.Groups["e"].Value);
+            if (cm.Success) episode = ParseEpisode(cm.Groups["e"].Value);
         }
         var bodySeason = BracketSeason.Match(body);
         if (bodySeason.Success && season == null) season = int.Parse(bodySeason.Groups["s"].Value);
 
-        // 未在 S/E、第N集 中取到集数时，尝试正文结尾的裸集数（"片名 - 08" / "片名 08"）。
+        // 未在 S/E、第N集 中取到集数时，尝试点分隔格式（"片名.100.1080p.WEB-DL"），
+        // 再尝试正文结尾的裸集数（"片名 - 08" / "片名 08"）。
         // 记录匹配位置，稍后从片名中剔除，避免检索词带上 "- 08"。
         Match trailingEpisode = null;
+        if (episode == null)
+        {
+            var dm = DottedEpisode.Match(body);
+            if (dm.Success && !Year.IsMatch(dm.Groups["e"].Value))
+            {
+                episode = ParseEpisode(dm.Groups["e"].Value);
+                trailingEpisode = dm;
+            }
+        }
         if (episode == null)
         {
             var tn = TrailingNumberEpisode.Match(body);
             if (tn.Success && !Year.IsMatch(tn.Groups["e"].Value))
             {
-                episode = int.Parse(tn.Groups["e"].Value);
+                episode = ParseEpisode(tn.Groups["e"].Value);
                 trailingEpisode = tn;
             }
         }
@@ -274,12 +300,12 @@ public sealed class ParserService
                 bracketTitle = BracketSeason.Replace(clean, " ").Trim();
             }
 
-            if (PureNumber.IsMatch(clean) && episode == null) { episode = int.Parse(clean); continue; }
+            if (PureNumber.IsMatch(clean) && episode == null) { episode = ParseEpisode(clean); continue; }
             var em2 = SeasonEpisode.Match(clean);
             if (em2.Success)
             {
                 if (em2.Groups["s"].Success && season == null) season = int.Parse(em2.Groups["s"].Value);
-                if (episode == null) episode = int.Parse(em2.Groups["e"].Value);
+                if (episode == null) episode = ParseEpisode(em2.Groups["e"].Value);
             }
             if (bracketTitle.Length == 0 && clean.Length >= 2 && !PureNumber.IsMatch(clean)) bracketTitle = clean;
         }
@@ -295,9 +321,12 @@ public sealed class ParserService
         title = ChineseEpisode.Replace(title, " ");
         if (ym.Success) title = title.Replace(ym.Value, " ");
         title = Tech.Replace(title, " ");
-        // 若集数来自正文结尾裸数字，把该数字从片名去掉（不依赖替换后的位置）。
-        if (trailingEpisode != null && episode == int.Parse(trailingEpisode.Groups["e"].Value))
-            title = TrailingNumberEpisode.Replace(title, " ");
+        // 若集数来自正文裸数字（结尾或点分隔后），把该数字从片名去掉（不依赖替换后的位置）。
+        if (trailingEpisode != null && episode == ParseEpisode(trailingEpisode.Groups["e"].Value))
+        {
+            var epText = Regex.Escape(trailingEpisode.Groups["e"].Value);
+            title = Regex.Replace(title, @"(?<![0-9])" + epText + @"(?![0-9])", " ");
+        }
         title = Regex.Replace(title, @"\s+", " ").Trim(" -_–—".ToCharArray());
         title = Clean(title);
 
