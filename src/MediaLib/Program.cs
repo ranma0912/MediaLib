@@ -97,6 +97,7 @@ builder.Services.AddSingleton<AnidbClient>();
 builder.Services.AddSingleton<MatchService>();
 builder.Services.AddSingleton<FlowService>();
 builder.Services.AddSingleton<CatalogService>();
+builder.Services.AddSingleton<DuplicateWorkMergeService>();
 builder.Services.AddSingleton<PosterService>();
 builder.Services.AddSingleton<SearchService>();
 builder.Services.AddSingleton<PlanService>();
@@ -145,6 +146,11 @@ if (restoredPaths > 0) app.Logger.LogInformation("已恢复 {Count} 条被整理
 // 兼容历史数据：旧版只保存发行年份，从候选响应中回填完整发行日期
 var backfilledDates = await app.Services.GetRequiredService<CatalogService>().BackfillReleaseDatesAsync();
 if (backfilledDates > 0) app.Logger.LogInformation("已回填 {Count} 部作品的发行日期", backfilledDates);
+
+// 兼容历史数据：合并“同名+同类型+同年”的重复作品（如 TMDB 与 AniDB 各入库一条），
+// 使媒体检索不再出现同名两行。幂等执行；仅当检测到重复组时才在线备份并改库。
+await app.Services.GetRequiredService<DuplicateWorkMergeService>().MergeAsync();
+
 
 app.UseExceptionHandler(errorApp => errorApp.Run(async ctx =>
 {

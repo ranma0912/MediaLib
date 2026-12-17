@@ -37,7 +37,7 @@ function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, ro
 </script>
 <template>
   <div>
-    <h2 style="margin-top:0">媒体检索 / 作品档案 <span class="small muted">FTS5 · 每部剧集/电影一行 · 点击列表行查看档案详情</span></h2>
+    <h2 style="margin-top:0">媒体检索 <span class="small muted">FTS5 · 每部剧集/电影一行 · 点击列表行查看档案详情</span></h2>
     <div class="card">
       <div class="toolbar">
         <input v-model="q" class="grow" type="text" placeholder="输入片名、剧情片段、角色名或主演名（支持单字 / 两字 / 中英混合）" @keyup.enter="resetSearch" />
