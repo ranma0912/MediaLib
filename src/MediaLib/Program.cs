@@ -98,6 +98,7 @@ builder.Services.AddSingleton<MatchService>();
 builder.Services.AddSingleton<FlowService>();
 builder.Services.AddSingleton<CatalogService>();
 builder.Services.AddSingleton<DuplicateWorkMergeService>();
+builder.Services.AddSingleton<EpisodeDecimalMigrationService>();
 builder.Services.AddSingleton<PosterService>();
 builder.Services.AddSingleton<SearchService>();
 builder.Services.AddSingleton<PlanService>();
@@ -150,6 +151,11 @@ if (backfilledDates > 0) app.Logger.LogInformation("已回填 {Count} 部作品�
 // 兼容历史数据：合并“同名+同类型+同年”的重复作品（如 TMDB 与 AniDB 各入库一条），
 // 使媒体检索不再出现同名两行。幂等执行；仅当检测到重复组时才在线备份并改库。
 await app.Services.GetRequiredService<DuplicateWorkMergeService>().MergeAsync();
+
+// 兼容升级：episodes.episode_no 由 INTEGER 重建为 REAL，支持小数集数（8.5 = 第 8 集下半 Part2）。
+// 幂等执行；仅当列类型仍为 INTEGER 时才在线备份并改表。须在合并作品之后执行。
+var migratedEpisodes = await app.Services.GetRequiredService<EpisodeDecimalMigrationService>().MigrateAsync();
+if (migratedEpisodes != null) app.Logger.LogInformation("分集集数已升级为小数支持：{Result}", System.Text.Json.JsonSerializer.Serialize(migratedEpisodes));
 
 
 app.UseExceptionHandler(errorApp => errorApp.Run(async ctx =>

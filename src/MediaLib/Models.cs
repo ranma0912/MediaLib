@@ -30,7 +30,7 @@ public sealed record ParseResult(
     List<string> Candidates,
     string Type,
     int? Season,
-    int? Episode,
+    double? Episode,
     int? Year,
     List<string> TechTags,
     double Confidence,
@@ -61,7 +61,7 @@ public sealed record CandidateRecord(
     string ReleaseDate = null,
     string PosterUrl = null);
 
-public sealed record EpisodeRecord(int? Season, int? Episode, string Title, string Overview, string ExternalId);
+public sealed record EpisodeRecord(int? Season, double? Episode, string Title, string Overview, string ExternalId);
 public sealed record PersonRecord(string Name, string Character, string ExternalId);
 
 public sealed record TaskEnvelope(string Id, string Type, Func<ITaskContext, CancellationToken, Task> Work, string Operator, string Payload);

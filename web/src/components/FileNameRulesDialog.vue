@@ -29,24 +29,29 @@ onMounted(load)
 // 范本：点击追加到对应文本框末尾，仍按行顺序生效。
 const parseRuleSamples = [
   {
-    label: '字幕组 + 片名 - 集数',
-    file: '[Lilith-Raws] Ishuzoku Reviewers - 08 [Baha][WEB-DL][1080p].mkv',
-    pattern: String.raw`^\[[^\]【】()（）]{1,60}\]\s*(?<title>.+?)\s*[-–—\s]\s*(?<episode>\d{1,3})\s*(?:[\[【(（]|$)`
+    label: '字幕组 + 片名 - 集数（含四位/小数）',
+    file: '[Lilith-Raws] Show - 108 [Baha][1080p].mkv',
+    pattern: String.raw`^\[[^\]【】()（）]{1,60}\]\s*(?<title>.+?)\s*[-–—\s]\s*(?<episode>\d{1,4}(?:\.\d+)?)\s*(?:[\[【(（]|$)`
   },
   {
     label: '双括号：组名 + 片名 + 集数',
     file: '[DBD-Raws][进击的巨人 The Final Season][01][1080P].mkv',
-    pattern: String.raw`^\[[^\]【】()（）]{1,60}\]\s*\[(?<title>[^\[\]【】()（）]{2,120}?)(?:\s*S(?<season>\d{1,2}))?\]\s*\[(?<episode>\d{1,3})\]`
+    pattern: String.raw`^\[[^\]【】()（）]{1,60}\]\s*\[(?<title>[^\[\]【】()（）]{2,120}?)(?:\s*S(?<season>\d{1,2}))?\]\s*\[(?<episode>\d{1,4}(?:\.\d+)?)\]`
   },
   {
-    label: '标准季集 S01E02',
-    file: 'My.Show.S01E02.1080p.WEB-DL.mkv',
-    pattern: String.raw`^(?<title>.+?)\s*S(?<season>\d{1,2})[\s._-]*E(?<episode>\d{1,3})\b`
+    label: '标准季集 S01E02（含四位/小数）',
+    file: 'My.Show.S01E108.1080p.WEB-DL.mkv',
+    pattern: String.raw`^(?<title>.+?)\s*S(?<season>\d{1,2})[\s._-]*E(?<episode>\d{1,4}(?:\.\d+)?)\b`
   },
   {
     label: '中文第 N 集',
     file: '[字幕组] 我的英雄学院 第 12 集 [1080p].mp4',
-    pattern: String.raw`^(?<title>.+?)\s*第\s*(?<episode>\d{1,3})\s*[集话期]`
+    pattern: String.raw`^(?<title>.+?)\s*第\s*(?<episode>\d{1,4}(?:\.\d+)?)\s*[集话期]`
+  },
+  {
+    label: '点分隔 + 技术参数（剧名.100.1080p）',
+    file: 'Some.Long.Show.108.1080p.WEB-DL.DDP5.1.mkv',
+    pattern: String.raw`^(?<title>.+?)[\s._-]+(?<episode>\d{1,4}(?:\.\d+)?)(?:[\s._-]+(?:\d{3,4}[pPiI]|[24][kK]|WEB|HEVC|AVC|DDP|FLAC|BDRip|BluRay|AAC|H265|x265))\b`
   },
   {
     label: '电影年份',
@@ -58,7 +63,9 @@ const ignoreRuleSamples = [
   { label: '忽略发布组名（字面）', file: 'Lilith-Raws Ishuzoku Reviewers - 08 [Baha].mkv', rule: 'Lilith-Raws =>', effect: 'Ishuzoku Reviewers - 08 [Baha]' },
   { label: '替换语言标记（字面）', file: 'Movie.CHT.1080p.mkv', rule: 'CHT => 简体', effect: 'Movie.简体.1080p' },
   { label: '删除开头方括号（正则）', file: '[DBD-Raws][进击的巨人 The Final Season][01][1080P].mkv', rule: String.raw`re:^\[[^\]]{1,60}\]\s* =>`, effect: '[进击的巨人 The Final Season][01][1080P]' },
-  { label: '忽略视频来源标记（正则）', file: 'My.Show.WEB-DL.1080p.mkv', rule: String.raw`re:\.(WEB-DL|WEBRip|BDRip)\b =>`, effect: 'My.Show.1080p' }
+  { label: '忽略视频来源标记（正则）', file: 'My.Show.WEB-DL.1080p.mkv', rule: String.raw`re:\.(WEB-DL|WEBRip|BDRip)\b =>`, effect: 'My.Show.1080p' },
+  { label: 'Part 2 → 小数 .5（下半集）', file: 'Show 08 Part 2 1080p.mkv', rule: String.raw`re:(\d{1,4})[\s._-]*[Pp][Aa][Rr][Tt][\s._-]*2\b=>$1.5`, effect: 'Show 08.5 1080p（命名渲染为 E08 Part2）' },
+  { label: 'Part 1 → 整数集号（上半集）', file: 'Show 08 Part 1 1080p.mkv', rule: String.raw`re:(\d{1,4})[\s._-]*[Pp][Aa][Rr][Tt][\s._-]*1\b=>$1`, effect: 'Show 08 1080p' }
 ]
 const ignoreRulePreset = [
   '# 完整范文：按行顺序处理，前一条的结果传给后一条',
@@ -173,6 +180,7 @@ async function testParse() {
                 每行一条 .NET 正则，从上到下按顺序尝试，首个提取出有效片名的规则生效；<code>#</code> 开头为注释。
                 只匹配<strong>文件名（不含扩展名）</strong>，须含 <code>(?&lt;title&gt;...)</code>，可选
                 <code>(?&lt;season&gt;...)</code>、<code>(?&lt;episode&gt;...)</code>、<code>(?&lt;year&gt;...)</code>。
+                集数支持四位与小数（如 <code>108</code>、<code>8.5</code>）；小数用下方忽略规则把 <code>Part 2</code> 映射为 <code>.5</code> 后由 <code>(?&lt;episode&gt;\d{1,4}(\.\d+)?)</code> 捕获。
               </div>
               <div class="fr-samples">
                 <div class="small"><strong>书写范本</strong><span class="muted"> · 点击追加到上方规则框末尾</span></div>

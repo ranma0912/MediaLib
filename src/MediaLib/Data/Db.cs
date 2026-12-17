@@ -284,7 +284,7 @@ CREATE TABLE IF NOT EXISTS episodes (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
  season_no INTEGER,
- episode_no INTEGER,
+ episode_no REAL,
  title TEXT,
  overview TEXT,
  external_id TEXT,

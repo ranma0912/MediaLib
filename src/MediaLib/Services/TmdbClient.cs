@@ -174,7 +174,7 @@ public sealed class TmdbClient
                 using var ed = await CachedAsync($"tmdb:season:{id}:{no}", () => GetAsync($"tv/{id}/season/{no}?language={Uri.EscapeDataString(_cfg.Current.Language)}", ct));
                 if (ed.RootElement.TryGetProperty("episodes", out var eps))
                     foreach (var e in eps.EnumerateArray())
-                        episodes.Add(new EpisodeRecord(no, e.TryGetProperty("episode_number", out var en) ? en.GetInt32() : null,
+                        episodes.Add(new EpisodeRecord(no, e.TryGetProperty("episode_number", out var en) ? en.GetDouble() : (double?)null,
                             GetStr(e, "name"), GetStr(e, "overview"), e.TryGetProperty("id", out var eid) ? eid.GetInt32().ToString() : ""));
             }
         return new CandidateRecord("TMDB", externalId,

@@ -95,7 +95,7 @@ const options: Record<string, string[]> = {
   // 模板、解析与整理策略
   'parse.reparseOnChange': ['true', 'false'],
   'template.movie': ['{title} ({year})/{title} ({year}).{ext}', '{title}/{title} ({year}).{ext}'],
-  'template.series': ['{title}/Season {season}/{title} - S{season}E{episode} - {episode_title}.{ext}', '{title}/S{season}/{title} - S{season}E{episode}.{ext}'],
+  'template.series': ['{title}/Season {season}/{title} - S{season}E{episode}{part} - {episode_title}.{ext}', '{title}/S{season}/{title} - S{season}E{episode}.{ext}'],
   'template.illegalCharPolicy': ['ReplaceUnderscore', 'Remove', 'ReplaceHyphen', 'Error'],
   'template.longPathPrefix': ['true', 'false'],
   'strategy.targetRoot': ['D:\\Media', 'D:\\MediaLibrary', '\\\\server\\share\\media'],

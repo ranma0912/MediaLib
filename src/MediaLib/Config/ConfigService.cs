@@ -69,8 +69,19 @@ public sealed class ConfigService
         _protector = dpp.CreateProtector("medialib.backend.config.v1");
     }
 
-    /// <summary>默认文件名解析规则：每行一条 .NET 正则，按配置顺序依次尝试。</summary>
+    /// <summary>默认文件名解析规则：每行一条 .NET 正则，按配置顺序依次尝试。集数 1-4 位可带小数。</summary>
     public const string DefaultParseRules = @"# 每行一条 .NET 正则规则，按顺序尝试；# 开头为注释，空行忽略。
+# 必须包含 (?<title>...)，可选 (?<season>...) (?<episode>...) (?<year>...) (?<tags>...)。
+# 集数 (?<episode>...) 支持 1-4 位整数与小数（8.5 = 第 8 集下半 Part2）；小数由 ignoreRules 的 Part 映射产生。
+^\[[^\]【】()（）]{1,60}\]\s*\[(?<title>[^\[\]【】()（）]{2,120}?)(?:\s*S(?<season>\d{1,2}))?\]\s*\[(?<episode>\d{1,4}(?:\.\d+)?)\]
+^\[[^\]【】()（）]{1,60}\]\s*(?<title>.+?)\s*[-–—\s]\s*(?<episode>\d{1,4}(?:\.\d+)?)\s*(?:[\[【(（]|$)
+^(?<title>.+?)\s*S(?<season>\d{1,2})[\s._-]*E(?<episode>\d{1,4}(?:\.\d+)?)\b
+^(?<title>.+?)\s*第\s*(?<episode>\d{1,4}(?:\.\d+)?)\s*[集话期]
+^(?<title>.+?)\s*(?<year>(?:19|20)\d{2})\b
+^(?<title>.+?)[\s._-]+(?<episode>\d{1,4}(?:\.\d+)?)(?:[\s._-]+(?:\d{3,4}[pPiI]|[24][kK]|WEB|HEVC|AVC|DDP|FLAC|BDRip|BluRay|AAC|H265|x265))\b";
+
+    /// <summary>旧版默认解析规则：仅用于识别存量库是否仍是默认值，以便精确升级，不覆盖用户自定义。</summary>
+    private const string OldDefaultParseRules = @"# 每行一条 .NET 正则规则，按顺序尝试；# 开头为注释，空行忽略。
 # 必须包含 (?<title>...)，可选 (?<season>...) (?<episode>...) (?<year>...) (?<tags>...)。
 ^\[[^\]【】()（）]{1,60}\]\s*\[(?<title>[^\[\]【】()（）]{2,120}?)(?:\s*S(?<season>\d{1,2}))?\]\s*\[(?<episode>\d{1,3})\]
 ^\[[^\]【】()（）]{1,60}\]\s*(?<title>.+?)\s*[-–—\s]\s*(?<episode>\d{1,3})\s*(?:[\[【(（]|$)
@@ -78,11 +89,23 @@ public sealed class ConfigService
 ^(?<title>.+?)\s*第\s*(?<episode>\d{1,3})\s*[集话期]
 ^(?<title>.+?)\s*(?<year>(?:19|20)\d{2})\b";
 
-    /// <summary>默认文件名忽略规则：仅示例注释，不改动任何文件名。</summary>
+    /// <summary>默认文件名忽略规则：含 Part 分部映射（可自行修改/停用），其余为示例注释。</summary>
     public const string DefaultIgnoreRules = @"# 每行一条：关键字 [=> 替换词]；re:正则 [=> 替换词]，省略 => 表示删除。
+# Part 分部映射（可改）：上半 Part 1 → 整数集号；下半 Part 2 → 小数 .5（命名渲染为 E08 Part2）。
+re:(\d{1,4})[\s._-]*[Pp][Aa][Rr][Tt][\s._-]*2\b=>$1.5
+re:(\d{1,4})[\s._-]*[Pp][Aa][Rr][Tt][\s._-]*1\b=>$1
 # 例：Lilith-Raws =>
 # 例：re:^\[[^\]]{1,60}\]\s* =>
 # 例：CHT => 简体";
+
+    private const string OldDefaultIgnoreRules = @"# 每行一条：关键字 [=> 替换词]；re:正则 [=> 替换词]，省略 => 表示删除。
+# 例：Lilith-Raws =>
+# 例：re:^\[[^\]]{1,60}\]\s* =>
+# 例：CHT => 简体";
+
+    private static string NormRuleText(string s) => string.Join("\n",
+        (s ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n')
+            .Select(x => x.Trim()).Where(x => x.Length > 0));
 
     public static IReadOnlyList<ConfigItem> Definitions { get; } = new[]
     {
@@ -113,7 +136,7 @@ public sealed class ConfigService
         new ConfigItem("parse","ignoreRules",DefaultIgnoreRules,"Lines"),
         new ConfigItem("parse","reparseOnChange","false","Bool"),
         new ConfigItem("template","movie","{title} ({year})/{title} ({year}).{ext}"),
-        new ConfigItem("template","series","{title}/Season {season}/{title} - S{season}E{episode} - {episode_title}.{ext}"),
+        new ConfigItem("template","series","{title}/Season {season}/{title} - S{season}E{episode}{part} - {episode_title}.{ext}"),
         new ConfigItem("template","illegalCharPolicy","ReplaceUnderscore"),
         new ConfigItem("template","longPathPrefix","false","Bool"),
         new ConfigItem("strategy","targetRoot",""),
@@ -156,6 +179,8 @@ public sealed class ConfigService
               d.Group, d.Key, d.Value, d.ValueType, d.RequiresRestart ? 1 : 0, Db.NowText());
         }
         await MigrateParseRulesAsync();
+        await MigrateIgnoreRulesAsync();
+        await MigrateSeriesTemplateAsync();
         await MigrateNetworkDefaultsAsync();
         var applied = await ApplyPendingRestartAsync("system");
         await ReloadAsync("system");
@@ -199,8 +224,43 @@ public sealed class ConfigService
             }
             catch { value = DefaultParseRules; }
         }
-        if (value == raw && type == "Lines") return;
+        // 存量库仍是旧默认文本时精确升级到新版（放宽集数位数/小数/点分隔规则）；
+        // 用户自定义规则一律原样保留。用规范化文本比较，容忍历史 \r\r\n 等换行差异。
+        if (NormRuleText(value) == NormRuleText(OldDefaultParseRules)) value = DefaultParseRules;
+        if (NormRuleText(value) == NormRuleText(raw) && type == "Lines") return;
         await _db.ExecuteAsync("UPDATE backend_config SET value=$p0,value_type='Lines' WHERE group_name='parse' AND key='rules'", value);
+    }
+
+    /// <summary>忽略规则升级：仅当仍是旧默认示例文本时升级到含 Part 映射的新默认，用户自定义原样保留。</summary>
+    private async Task MigrateIgnoreRulesAsync()
+    {
+        var rows = await _db.QueryAsync("SELECT value,value_type FROM backend_config WHERE group_name='parse' AND key='ignoreRules' LIMIT 1");
+        if (rows.Count == 0) return;
+        var raw = rows[0]["value"] as string ?? "";
+        var type = rows[0]["value_type"] as string ?? "";
+        var value = raw.Trim();
+        if (string.IsNullOrEmpty(value) || value == "[]") value = DefaultIgnoreRules;
+        else if (value.StartsWith("[") && value.EndsWith("]"))
+        {
+            try
+            {
+                var legacy = JsonSerializer.Deserialize<List<string>>(value);
+                value = legacy != null && legacy.Count > 0 ? string.Join(Environment.NewLine, legacy) : DefaultIgnoreRules;
+            }
+            catch { value = DefaultIgnoreRules; }
+        }
+        if (NormRuleText(value) == NormRuleText(OldDefaultIgnoreRules)) value = DefaultIgnoreRules;
+        if (NormRuleText(value) == NormRuleText(raw) && type == "Lines") return;
+        await _db.ExecuteAsync("UPDATE backend_config SET value=$p0,value_type='Lines' WHERE group_name='parse' AND key='ignoreRules'", value);
+    }
+
+    /// <summary>series 模板升级：仅当仍是旧默认（无 {part}）时加入 {part}，用户自定义模板原样保留。</summary>
+    private async Task MigrateSeriesTemplateAsync()
+    {
+        const string old = "{title}/Season {season}/{title} - S{season}E{episode} - {episode_title}.{ext}";
+        const string next = "{title}/Season {season}/{title} - S{season}E{episode}{part} - {episode_title}.{ext}";
+        await _db.ExecuteAsync(@"UPDATE backend_config SET value=$p0,updated_at=$p1
+            WHERE group_name='template' AND key='series' AND value=$p2", next, Db.NowText(), old);
     }
 
     /// <summary>
