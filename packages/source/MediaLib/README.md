@@ -111,9 +111,19 @@ cd web && npm run dev
 
 仅在用户明确要求打包时才递增版本、生成对应版本的发布说明并重打 zip；日常改动不自动升版本。索引见 `docs/release-notes/README.md`：
 
-- 当前版本：`docs/release-notes/V1.0.27.txt`
-- 历史版本：`docs/release-notes/V1.0.0.txt`、`docs/release-notes/V1.0.3.txt`、`docs/release-notes/V1.0.4.txt`、`docs/release-notes/V1.0.5.txt`、`docs/release-notes/V1.0.6.txt`、`docs/release-notes/V1.0.7.txt`、`docs/release-notes/V1.0.8.txt`、`docs/release-notes/V1.0.9.txt`、`docs/release-notes/V1.0.10.txt`、`docs/release-notes/V1.0.11.txt`、`docs/release-notes/V1.0.12.txt`、`docs/release-notes/V1.0.13.txt`、`docs/release-notes/V1.0.14.txt`、`docs/release-notes/V1.0.15.txt`、`docs/release-notes/V1.0.16.txt`、`docs/release-notes/V1.0.17.txt`、`docs/release-notes/V1.0.18.txt`、`docs/release-notes/V1.0.19.txt`、`docs/release-notes/V1.0.20.txt`、`docs/release-notes/V1.0.21.txt`、`docs/release-notes/V1.0.22.txt`、`docs/release-notes/V1.0.23.txt`、`docs/release-notes/V1.0.24.txt`、`docs/release-notes/V1.0.25.txt`、`docs/release-notes/V1.0.26.txt`
+- 当前版本：`docs/release-notes/V1.0.28.txt`
+- 历史版本：`docs/release-notes/V1.0.0.txt`、`docs/release-notes/V1.0.3.txt`、`docs/release-notes/V1.0.4.txt`、`docs/release-notes/V1.0.5.txt`、`docs/release-notes/V1.0.6.txt`、`docs/release-notes/V1.0.7.txt`、`docs/release-notes/V1.0.8.txt`、`docs/release-notes/V1.0.9.txt`、`docs/release-notes/V1.0.10.txt`、`docs/release-notes/V1.0.11.txt`、`docs/release-notes/V1.0.12.txt`、`docs/release-notes/V1.0.13.txt`、`docs/release-notes/V1.0.14.txt`、`docs/release-notes/V1.0.15.txt`、`docs/release-notes/V1.0.16.txt`、`docs/release-notes/V1.0.17.txt`、`docs/release-notes/V1.0.18.txt`、`docs/release-notes/V1.0.19.txt`、`docs/release-notes/V1.0.20.txt`、`docs/release-notes/V1.0.21.txt`、`docs/release-notes/V1.0.22.txt`、`docs/release-notes/V1.0.23.txt`、`docs/release-notes/V1.0.24.txt`、`docs/release-notes/V1.0.25.txt`、`docs/release-notes/V1.0.26.txt`、`docs/release-notes/V1.0.27.txt`
 - 编写模板：`docs/release-notes/TEMPLATE.txt`
 
 规则：一个版本一个文本，文件名与 `VERSION.txt` 中的版本号严格一致；说明随发布包与源码包一起分发，旧版本说明不覆盖不删除。
-交付 zip 文件名同样带版本号，如 `MediaLib-发布包-V1.0.27.zip`、`MediaLib-源码包-V1.0.27.zip`。
+交付 zip 文件名同样带版本号，如 `MediaLib-发布包-V1.0.28.zip`、`MediaLib-源码包-V1.0.28.zip`。
+
+## 7. 开源许可协议（License）
+
+本项目采用 GNU General Public License version 3（GPL-3.0）开源。任何再分发、修改或衍生作品均须遵守该许可证。
+
+- 项目许可文本：[LICENSE](LICENSE)
+- 署名与权利主体说明：[NOTICE](NOTICE)
+- 英文原文为准，中文译文仅供参考；如两者有歧义或冲突，以英文原文为准。
+- 官方英文原文：https://www.gnu.org/licenses/gpl-3.0.html
+- 中文参考译文来源：开放原子开源基金会整理的简体中文译文（非官方译本）。
