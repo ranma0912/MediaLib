@@ -10,7 +10,7 @@ const store = useAppStore()
 // 文件名规则悬浮框：候选对照板块右上角按钮呼出
 const rulesDialog = ref(false)
 const pending = ref<any[]>([]), candidates = ref<any[]>([]), currentFile = ref<any>(null), title = ref('')
-// 文件名规则诊断：点击「检索候选」时随结果返回，展示用于检索的名称与命中规则
+// 文件名规则诊断：点击「检索」时随结果返回，展示用于检索的名称与命中规则
 const trace = ref<any>(null)
 const edits = ref<Record<string,string>>({}), loading = ref(false)
 const pendingPaging = usePaging(pending), candidatePaging = usePaging(candidates)
@@ -121,7 +121,7 @@ async function skipSelected() { await skipFiles([...selected.value]) }
 async function search(f: any, useTitle = false) {
   const override = useTitle ? (title.value || '').trim() : ''
   currentFile.value = f; candidates.value = []; edits.value = {}; trace.value = null; loading.value = true
-  // 从「检索候选」进入时清空输入框；从「重新检索」进入时保留并把输入片名传给后端
+  // 从「检索」进入时清空输入框；从「重新检索」进入时保留并把输入片名传给后端
   if (!useTitle) title.value = ''
   try {
     const r = await api.post('/api/matches/search', { fileId: f.id, title: override })
@@ -255,9 +255,11 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
             <td><input type="checkbox" :checked="selected.has(f.id)" @change="toggleSelected(f.id, ($event.target as HTMLInputElement).checked)" /></td>
             <td>{{ f.id }}</td><td class="path small">{{ f.path }}</td><td><span class="tag warn">{{ f.match_state }}</span></td>
             <td class="small">{{ f.candidates ?? 0 }}</td>
-            <td class="toolbar" style="gap:6px">
-              <button class="btn" @click="search(f)">检索候选</button>
-              <button class="btn" :disabled="skipping || !store.can('match')" @click="skipOne(f)">跳过</button>
+            <td>
+              <span class="row-actions">
+                <button class="btn" @click="search(f)">检索</button>
+                <button class="btn" :disabled="skipping || !store.can('match')" @click="skipOne(f)">跳过</button>
+              </span>
             </td>
           </tr>
         </tbody></table>

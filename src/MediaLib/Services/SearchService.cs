@@ -75,7 +75,9 @@ public sealed class SearchService
         if (size < 1) size = 20;
         size = Math.Clamp(size, 1, 100000);
         var args = new List<object>();
-        var where = new StringBuilder(" WHERE 1=1 ");
+        // 媒体检索只展示已完成匹配的作品：必须关联到 works 且文件已确认。
+        // 未匹配的 Pending/Unknown 文件属于「待办文件」页，不应出现在本列表。
+        var where = new StringBuilder(" WHERE f.match_state='Confirmed' AND w.id IS NOT NULL ");
         void Add(string clause, object value) { where.Append(" AND ").Append(clause.Replace("$p", "$p" + args.Count)); args.Add(value); }
 
         if (!string.IsNullOrWhiteSpace(q))
@@ -108,7 +110,7 @@ public sealed class SearchService
              GROUP BY r.role_name ORDER BY MIN(r.id))) role_names " + from + where +
           " ORDER BY " + (string.IsNullOrWhiteSpace(q) ? "f.id DESC" : "bm25(fts_media) ASC") + " LIMIT 100000", args.ToArray());
 
-        // key 优先用 work_id；未匹配到作品的文件以负的文件 id 作为独立分组，也各占一行。
+        // 每行对应一部已匹配作品（work_id > 0）；同一作品的多个文件聚合为一行。
         var groups = new List<WorkRow>();
         var byKey = new Dictionary<string, WorkRow>();
         foreach (var r in rows)

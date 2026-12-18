@@ -68,6 +68,9 @@ tr:hover td { background: #fbfcfe; }
 .btn.danger { color: var(--danger); border-color: #f3b6b6; }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+/* 表格内操作按钮：独立样式，避免复用 .toolbar 的 display:flex / margin-bottom 破坏 td 行高 */
+.row-actions { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.row-actions .btn { padding: 3px 8px; font-size: 11px; line-height: 1.4; }
 input[type=text], input[type=password], input[type=number], select, textarea {
   border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: #fff; min-width: 120px;
 }
