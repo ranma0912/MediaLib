@@ -166,6 +166,11 @@ re:(\d{1,4})[\s._-]*[Pp][Aa][Rr][Tt][\s._-]*1\b=>$1
         new ConfigItem("ops","retention.taskLogDays","90","Int"),
         new ConfigItem("ops","retention.watchEventDays","7","Int"),
         new ConfigItem("ops","retention.auditLogDays","365","Int"),
+        new ConfigItem("poster","enabled","true","Bool"),
+        new ConfigItem("poster","intervalHours","24","Int"),
+        new ConfigItem("poster","batchSize","50","Int"),
+        new ConfigItem("poster","maxFailures","5","Int"),
+        new ConfigItem("poster","cooldownDays","7","Int"),
     };
 
     /// <summary>启动初始化；返回本次确认生效的待重启配置条数。</summary>

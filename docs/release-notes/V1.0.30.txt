@@ -1,0 +1,33 @@
+V1.0.30 缺封面作品定期自动补抓版
+======================================
+
+一、新增
+- 后台定期自动补抓缺封面：新增 PosterBackfillService（BackgroundService），为「已入库但缺封面」的作品自动抓取海报。每 5 分钟巡检一次，按 poster.intervalHours 配置的间隔触发（默认每 24 小时一轮，启动后静置一个周期再跑首轮，不拖慢启动）；每轮默认最多处理 poster.batchSize（默认 50）部，避免冲击图床。
+- 运维页手动触发与状态：Maintenance.vue 新增「封面自动补抓」卡片，展示运行状态、缺封面数量、冷却数量与最近一轮统计（成功/缓存命中/详情重取/无 URL/失败等），并提供「立即补抓一轮」按钮（入 Maintenance 任务队列，返回 taskId 可跟踪进度）。
+- 新增两个运维端点：GET /api/maintenance/posters/status（view 权限，缺封面数/冷却数/跟踪数/开关/周期/批量/最近一轮结果）、POST /api/maintenance/posters/backfill（config 权限，手动触发一轮，异步入队并留审计）。
+- 新增 5 项配置（设置页可见，带范围校验）：poster.enabled（默认 true）、poster.intervalHours（默认 24，范围 1~168）、poster.batchSize（默认 50，范围 1~1000）、poster.maxFailures（默认 5，范围 1~100）、poster.cooldownDays（默认 7，范围 1~365）。配置改动在下一巡检周期自然生效（含关闭）。
+
+二、修复
+- 修复存量库作品缺封面后需人工逐个补抓的问题：本版起由后台服务周期性自动补齐，无需人工干预。补抓全程 best-effort，单部失败不影响其它作品与其它流程。
+- 修复手动触发端点初版在后台任务 lambda 内捕获 HttpContext 导致异步执行时 IFeatureCollection 已释放、任务 Failed 的隐患：改为在请求内先取出操作者用户名再传入后台任务（该问题在 8050 隔离端到端测试中发现并修正，未进入生产）。
+
+三、变更
+- 海报 URL 获取策略：优先复用确认候选（match_records state=Selected）payload 中缓存的 PosterUrl（零 API 消耗）；无缓存 URL 时按 source + external_id 调 TmdbClient.DetailsAsync / AnidbClient.HttpAnimeAsync 取最新（走既有缓存）。下载与入库复用现有 PosterService.EnsureAsync（w185、按 work_id 存一份、失败 best-effort），不重复造轮子。
+- 缺封面判定：works LEFT JOIN work_posters WHERE 关联缺行且不在冷却期即视为缺封面。
+- 失败冷却机制：新增 poster_backfill_attempts 表记录每部作品的失败次数、最近尝试时间、最近错误与下次重试时间；连续失败达 poster.maxFailures 后进入 poster.cooldownDays 冷却（计数归零），到期再给一轮机会，避免对确无海报的作品反复空耗请求；补抓成功即清除该记录。
+- 数据库新增表 poster_backfill_attempts(work_id PK FK→works.id ON DELETE CASCADE, failures, last_attempt_at, last_error, next_retry_at)，旧库首次启动幂等建立、无数据迁移。
+
+四、升级注意事项
+- 本次含数据库 schema 变更：旧库首次启动会自动新建 poster_backfill_attempts 表（幂等 CREATE TABLE IF NOT EXISTS），无需手工改库；app_data 正常保留即可。
+- 后台补抓默认开启（poster.enabled=true、每 24 小时一轮、每轮最多 50 部）。若不希望产生后台图床/详情请求，可在设置页把 poster.enabled 关闭；详情兜底路径依赖已有的 TMDB/AniDB 凭据配置（未配置凭据时仅走缓存 URL，无缓存的作品会记为失败并进入冷却）。
+- 配置范围校验说明：ConfigValidator 已登记 poster.* 数值范围，服务侧另有 Math.Clamp 兜底，越界值会被安全夹取。另注：PUT /api/config 与 POST /api/config/validate 构造 ConfigItem 沿用默认 ValueType="String"（既有历史行为，非本版引入），数值范围的写库/前端预校实际不生效，最终由服务侧夹取保证安全，不影响使用。
+- 须整包升级，生产环境禁止单独替换 DLL 热修复；升级前彻底停止旧服务/进程再解压覆盖（Windows 文件锁定会导致主 DLL 未替换）。解压后核对 VERSION.txt 一致，app_data 不得删除。
+- 本次含前后端变化（后端服务/端点/配置/新表、前端运维页新卡片），更新完成后若浏览器仍显示旧界面，请关闭标签页重新打开以加载新 JS chunk。
+- 依赖与部署方式不变（.NET 10 ASP.NET Core Runtime 主服务 + .NET 10 Windows Desktop Runtime 托盘，默认 http://0.0.0.0:5080），6 个部署脚本无改动、端口不变。
+
+五、验证记录
+- 后端 Debug/Release 构建 0 错误 0 警告（禁用 SourceLink/SCM 查询规避 SHA-256 仓库哈希校验）；前端 npm run build 通过。
+- 8050 隔离环境（独立 app_data + 本地图片服务器 18080，非生产）：种子 4 部作品——已有封面(跳过) / 缺封面+缓存 URL(补抓成功) / 缺封面无 URL(记失败) / 缺封面冷却中(跳过)。断言全过：缺封面数 3→2、success=1、fromCache=1、noUrl=1、补抓 BLOB 24616 字节入库、失败作品 failures=1、冷却中未被重试、已有封面未触碰。
+- 失败冷却验证：临时把 poster.maxFailures 设为 1，下一轮失败后计数归零并设置 next_retry_at（进入冷却），配置热生效成立；poster.enabled=false 开关即时生效；越界 batchSize=99999 被夹取为 1000。
+- 手动触发端点曾暴露 HttpContext 释放问题，已修复后重测通过（任务由 Failed 转 Completed）。
+- 生产 5080 全程未升级、未触碰；8050 与 18080 均已释放，隔离目录已清理，升级由用户手动操作。

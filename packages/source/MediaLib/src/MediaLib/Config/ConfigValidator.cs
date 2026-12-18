@@ -33,6 +33,10 @@ public static class ConfigValidator
         ["anidb.maxPagesPer2s"] = (1, 100),
         ["watch.internalBufferSize"] = (4096, 65536),
         ["ops.backupRetention"] = (1, 365),
+        ["poster.intervalHours"] = (1, 168),
+        ["poster.batchSize"] = (1, 1000),
+        ["poster.maxFailures"] = (1, 100),
+        ["poster.cooldownDays"] = (1, 365),
     };
 
     /// <summary>校验单个配置项，返回问题说明；null 表示合规。</summary>

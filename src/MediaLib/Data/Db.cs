@@ -280,6 +280,14 @@ CREATE TABLE IF NOT EXISTS work_posters (
  source_url TEXT,
  fetched_at TEXT NOT NULL
 );
+-- 缺封面自动补抓：每个作品仅一行，记录连续失败次数与冷却到期时间（成功即删除）
+CREATE TABLE IF NOT EXISTS poster_backfill_attempts (
+ work_id INTEGER PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
+ failures INTEGER NOT NULL DEFAULT 0,
+ last_attempt_at TEXT NOT NULL,
+ last_error TEXT,
+ next_retry_at TEXT
+);
 CREATE TABLE IF NOT EXISTS episodes (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,

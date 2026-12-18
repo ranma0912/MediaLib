@@ -772,6 +772,24 @@ public static class Api
             return Ok(new { version = db.ScalarAsync("SELECT version FROM config_version WHERE id=1").GetAwaiter().GetResult(), applied = true }, ctx);
         });
 
+        // 封面补抓：状态只读展示；手动补抓入 Maintenance 队列异步执行，返回 taskId 供 /api/tasks 轮询。
+        app.MapGet("/api/maintenance/posters/status", async (HttpContext ctx, PosterBackfillService posters) =>
+        {
+            ctx.Require("view");
+            return Ok(await posters.StatusAsync(), ctx);
+        });
+        app.MapPost("/api/maintenance/posters/backfill", async (HttpContext ctx, TaskQueue queue, PosterBackfillService posters, AuthService auth) =>
+        {
+            ctx.Require("config");
+            // 后台任务在请求结束后异步执行，不能捕获 HttpContext；先在请求内取出操作者与用户名。
+            var operatorName = ctx.User.Identity.Name;
+            var id = await queue.EnqueueAsync("Maintenance",
+                (c, ct) => posters.RunOnceAsync(c.Report, ct, operatorName),
+                operatorName, "poster-backfill");
+            await auth.AuditAsync(ctx, "封面补抓", id, "已调度");
+            return Ok(new { taskId = id }, ctx);
+        });
+
         app.MapGet("/api/config", (HttpContext ctx, ConfigService cfg) =>
         {
             ctx.Require("config");

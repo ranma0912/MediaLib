@@ -107,6 +107,7 @@ builder.Services.AddSingleton<OrganizeService>();
 builder.Services.AddSingleton<ConfirmOrganizeFlow>();
 builder.Services.AddSingleton<ReorganizeService>();
 builder.Services.AddSingleton<MaintenanceService>();
+builder.Services.AddSingleton<PosterBackfillService>();
 builder.Services.AddSingleton<ResourceMonitor>();
 builder.Services.AddSingleton<VersionService>();
 builder.Services.AddSingleton<UpdateCheckService>();
@@ -120,6 +121,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<AutoMatchQueue>())
 builder.Services.AddSingleton<WatchService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<WatchService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MaintenanceService>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<PosterBackfillService>());
 
 var app = builder.Build();
 
