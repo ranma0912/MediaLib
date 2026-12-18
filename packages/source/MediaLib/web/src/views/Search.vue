@@ -31,7 +31,7 @@ const statusLabel: Record<string, string> = { Organized: '已整理', Confirmed:
 // 已确认作品封面从库内 blob 读取（按 work_id 一份）；无封面显示占位
 const posterSrc = (workId: number) => `/api/search/poster?workId=${workId}`
 
-// 点击检索结果行弹出作品档案详情；未匹配作品的行传入文件信息，给出提示而非空白弹窗。
+// 点击检索结果行弹出作品档案详情；列表仅含已完成匹配的作品。
 const dialog = ref<{ workId: number, row: any } | null>(null)
 function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, row: r } }
 </script>
@@ -49,7 +49,7 @@ function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, ro
         <input v-model="year" type="text" placeholder="年份" style="width:90px" @change="resetSearch" />
         <input v-model="actor" type="text" placeholder="主演 / 角色" style="width:150px" @change="resetSearch" />
         <input v-model="container" type="text" placeholder="容器 mkv" style="width:120px" @change="resetSearch" />
-        <select v-model="status" @change="resetSearch"><option value="">全部状态</option><option value="Confirmed">已匹配</option><option value="Organized">已整理</option><option value="Pending">待匹配</option></select>
+        <select v-model="status" @change="resetSearch"><option value="">全部状态</option><option value="Confirmed">已匹配</option><option value="Organized">已整理</option></select>
       </div>
       <div class="toolbar"><span class="small muted">共 {{ data.total }} 部作品</span></div>
       <div v-if="!data.items.length" class="empty">没有匹配结果。可先到「文件清单」触发扫描并完成匹配。</div>

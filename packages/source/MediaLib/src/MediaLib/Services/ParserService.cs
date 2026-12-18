@@ -23,7 +23,8 @@ public sealed class ParserService
     private static readonly Regex Tech = new(@"\b(2160p|1080p|720p|480p|4K|HDR|HDR10|HEVC|AVC|10bit|8bit|H264|H265|x264|x265|WEB-DL|WEBRip|WEB|BDRip|BluRay|DVDRip|REMUX|FLAC|AAC|AC3|EAC3|DDP|CHS|CHT|GB|BIG5|MKV|MP4|MOV|AVI|TS|M2TS|VOB|RMVB|FLV|WMV|Baha|思考|字幕组|压制组)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex Bracket = new(@"[\[【(（]([^\]】)）]{1,60})[\]】)）]", RegexOptions.Compiled);
 
-    private static readonly Regex BracketSeason = new(@"(?<!\d)S(?<s>\d{1,2})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // 季标记：S2 / S02 / Season 2（大小写不敏感）。同一正则用于配置规则命中后的片名清理与内置兜底解析。
+    private static readonly Regex BracketSeason = new(@"(?<!\d)(?:S|Season\s*)(?<s>\d{1,2})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex PureNumber = new(@"^" + Ep + @"$", RegexOptions.Compiled);
     // 技术标签后紧跟的发布组后缀，如 AAC-LeagueWEB / H264-Group：去掉 "-组名" 部分，避免污染片名
     private static readonly Regex ReleaseSuffix = new(@"(?:2160p|1080p|720p|480p|4K|WEB-DL|WEBRip|BDRip|BluRay|DVDRip|REMUX|H264|H265|x264|x265|HEVC|AAC|FLAC|AC3|EAC3|DDP|10bit)-(?<g>[A-Za-z][A-Za-z0-9]*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -163,9 +164,19 @@ public sealed class ParserService
             var title = Regex.Replace(match.Groups["title"].Value.Replace("　", " "), @"[._]+", " ");
             title = Clean(Tech.Replace(title, " ")).Trim(" -_–—[]【】()（）".ToCharArray());
             title = Clean(title);
+
+            // 替换规则（如「第二季 => S2」）产生的季标记可能落入 title：
+            // 配置规则命中会短路内置兜底，这里补做季提取与剔除，避免检索词带上 S2/Season 2。
+            var titleSeason = BracketSeason.Match(title);
+            if (titleSeason.Success)
+            {
+                title = Clean(BracketSeason.Replace(title, " ")).Trim(" -_–—[]【】()（）".ToCharArray());
+                title = Clean(title);
+            }
             if (!IsUsableTitle(title)) continue;
 
-            var season = CaptureInt(match, "season");
+            var season = CaptureInt(match, "season")
+                         ?? (titleSeason?.Success == true && int.TryParse(titleSeason.Groups["s"].Value, out var ts) ? ts : (int?)null);
             var episode = CaptureDouble(match, "episode");
             var year = CaptureInt(match, "year");
             if (year.HasValue && (year < 1900 || year > 2099)) year = null;
@@ -264,11 +275,13 @@ public sealed class ParserService
 
         // 未在 S/E、第N集 中取到集数时，尝试点分隔格式（"片名.100.1080p.WEB-DL"），
         // 再尝试正文结尾的裸集数（"片名 - 08" / "片名 08"）。
-        // 记录匹配位置，稍后从片名中剔除，避免检索词带上 "- 08"。
+        // 季标记（S2/Season 2）里的数字不是集号：遮掉后再匹配，避免「某剧 S2」把 2 当集数。
+        // 只用于集数检测；片名清洗仍用原始 body，标题中的季标记按既有逻辑剔除。
+        var episodeBody = BracketSeason.Replace(body, " ");
         Match trailingEpisode = null;
         if (episode == null)
         {
-            var dm = DottedEpisode.Match(body);
+            var dm = DottedEpisode.Match(episodeBody);
             if (dm.Success && !Year.IsMatch(dm.Groups["e"].Value))
             {
                 episode = ParseEpisode(dm.Groups["e"].Value);
@@ -277,7 +290,7 @@ public sealed class ParserService
         }
         if (episode == null)
         {
-            var tn = TrailingNumberEpisode.Match(body);
+            var tn = TrailingNumberEpisode.Match(episodeBody);
             if (tn.Success && !Year.IsMatch(tn.Groups["e"].Value))
             {
                 episode = ParseEpisode(tn.Groups["e"].Value);
