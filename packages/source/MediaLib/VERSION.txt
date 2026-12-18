@@ -8,7 +8,7 @@ MediaLib 发布包版本标记
 
 本版新增/修复:
   V1.0.30: 新增缺封面作品后台定期自动补抓(PosterBackfillService)：默认每24小时一轮、每轮最多50部，
-           缓存 URL 优先、无则按 external_id 调 TMDB/AniDB 详情重取，复用 PosterService 下载 w185 按 work_id 入库；
+           封面本体仍以 BLOB 直接存 work_posters(存法未变)；仅下载地址优先取候选缓存地址、无则按 external_id 调 TMDB/AniDB 详情重取，复用 PosterService 下载图片并入库(w185、按 work_id 一份)；
            连续失败达5次进入7天冷却。新增运维页「封面自动补抓」卡片(状态/缺封面数/最近统计/立即补抓按钮)与
            GET /api/maintenance/posters/status、POST /api/maintenance/posters/backfill 两端点；新增5项 poster.* 配置。
            数据库新增 poster_backfill_attempts 表(旧库幂等建立、无数据迁移)。修复手动触发端点捕获 HttpContext
@@ -142,7 +142,7 @@ DLL 校验: MediaLib.dll  SHA256=4d7465a1afcfe1825b1b0b13ad100bc99a1ee82c822ac23
 
 升级提醒:
   V1.0.30 后台补抓默认开启(每24小时一轮、每轮最多50部)，不希望产生后台图床/详情请求可在设置页关闭 poster.enabled；
-           详情兜底依赖已配置的 TMDB/AniDB 凭据(未配置时仅走缓存 URL)。旧库首次启动幂等新建 poster_backfill_attempts 表，
+           详情兜底依赖已配置的 TMDB/AniDB 凭据(未配置时仅用候选里缓存的下载地址)。封面本体仍以 BLOB 存库、未改存储方式。旧库首次启动幂等新建 poster_backfill_attempts 表，
            app_data 正常保留即可。本次含前后端变化，更新后请关闭标签页重新打开加载新 JS chunk。生产禁止单独替换 DLL 热修复，须整包升级。
   V1.0.29 含数据库 schema 变更：旧库首次启动将 episodes.episode_no 由 INTEGER 迁移为 REAL（小数集支持），
            在线备份到 app_data/backups/、单事务失败回滚，已是 REAL 则不重复迁移；请确保 app_data 已保留。
