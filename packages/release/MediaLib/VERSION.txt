@@ -1,12 +1,18 @@
 MediaLib 发布包版本标记
 ========================
-版本      : V1.0.29 (集数识别扩展版：1000+集/小数集/Part分部)
-构建日期  : 2026-12-17
+版本      : V1.0.30 (缺封面作品定期自动补抓版)
+构建日期  : 2026-12-18
 目标框架  : .NET 10 ASP.NET Core Runtime (框架依赖部署)
-版本说明  : docs/release-notes/V1.0.29.txt（历史版本见同目录）
-包文件名  : MediaLib-发布包-V1.0.29.zip / MediaLib-源码包-V1.0.29.zip
+版本说明  : docs/release-notes/V1.0.30.txt（历史版本见同目录）
+包文件名  : MediaLib-发布包-V1.0.30.zip / MediaLib-源码包-V1.0.30.zip
 
 本版新增/修复:
+  V1.0.30: 新增缺封面作品后台定期自动补抓(PosterBackfillService)：默认每24小时一轮、每轮最多50部，
+           缓存 URL 优先、无则按 external_id 调 TMDB/AniDB 详情重取，复用 PosterService 下载 w185 按 work_id 入库；
+           连续失败达5次进入7天冷却。新增运维页「封面自动补抓」卡片(状态/缺封面数/最近统计/立即补抓按钮)与
+           GET /api/maintenance/posters/status、POST /api/maintenance/posters/backfill 两端点；新增5项 poster.* 配置。
+           数据库新增 poster_backfill_attempts 表(旧库幂等建立、无数据迁移)。修复手动触发端点捕获 HttpContext
+           导致后台任务 IFeatureCollection 已释放的隐患。6 个部署脚本无改动。
   V1.0.29: 集数识别扩展：内置正则与默认规则集数由 \d{1,3} 放宽到 \d{1,4}（支持 1000~9999 集，
            E 类加右边界防截断），新增点分隔命名（片名.100.1080p...）取集数规则；集数链改 double，
            支持小数集 8.5/9.5（=同一集下半 Part2），TMDB/AniDB 小数集同步解析。Part 分部映射配置化：
@@ -132,9 +138,12 @@ MediaLib 发布包版本标记
   V1.0.4 : 文件清单自动刷新、忽略候选移除、设置项中文化、用户改密与保存按钮
   V1.0.3 : 首次登录停留在登录页、TMDB 配置热重载崩溃
 
-DLL 校验: MediaLib.dll  SHA256=032ba385404acd24852f55ae1aedc899dc730ad352ece01bc81c9accdf956dd3
+DLL 校验: MediaLib.dll  SHA256=4d7465a1afcfe1825b1b0b13ad100bc99a1ee82c822ac2332951433e9a7e6e06
 
 升级提醒:
+  V1.0.30 后台补抓默认开启(每24小时一轮、每轮最多50部)，不希望产生后台图床/详情请求可在设置页关闭 poster.enabled；
+           详情兜底依赖已配置的 TMDB/AniDB 凭据(未配置时仅走缓存 URL)。旧库首次启动幂等新建 poster_backfill_attempts 表，
+           app_data 正常保留即可。本次含前后端变化，更新后请关闭标签页重新打开加载新 JS chunk。生产禁止单独替换 DLL 热修复，须整包升级。
   V1.0.29 含数据库 schema 变更：旧库首次启动将 episodes.episode_no 由 INTEGER 迁移为 REAL（小数集支持），
            在线备份到 app_data/backups/、单事务失败回滚，已是 REAL 则不重复迁移；请确保 app_data 已保留。
            库内仍是出厂默认的 parse.rules / parse.ignoreRules / series 模板会自动升级为新默认，用户自定义保留。
