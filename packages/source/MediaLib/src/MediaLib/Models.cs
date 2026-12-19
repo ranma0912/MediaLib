@@ -37,13 +37,18 @@ public sealed record ParseResult(
     bool NeedConfirm,
     string MatchedRule = null);
 
-/// <summary>候选对照页展示用：文件名经规则处理后实际用于检索的名称与命中规则明细。</summary>
+/// <summary>
+/// 候选对照页展示用：实际用于检索的名称与命中规则明细。
+/// 自动解析时展示文件名经规则处理后的结果；人工输入（FromOverride=true）时展示输入值本身，
+/// 因为输入是检索旁路，不经过任何文件名规则，也不做修饰。
+/// </summary>
 public sealed record ParseTrace(
     string OriginalName,
     string Preprocessed,
     List<string> MatchedIgnoreRules,
     string MatchedParseRule,
-    List<string> SearchTitles);
+    List<string> SearchTitles,
+    bool FromOverride = false);
 
 public sealed record CandidateRecord(
     string Source,

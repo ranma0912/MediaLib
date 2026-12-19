@@ -423,20 +423,26 @@ public static class Api
             return Ok(new { updated = true }, ctx);
         });
 
-        app.MapGet("/api/caches", async (HttpContext ctx, Db db) =>
+        // 检索关键词对照缓存：取代旧的来源缓存管理接口，旧 /api/caches 已废弃。
+        app.MapGet("/api/keyword-cache", async (HttpContext ctx, KeywordIndexService keywords) =>
         {
             ctx.Require("view");
-            return Ok(await db.QueryAsync("SELECT id,cache_type,source,cache_key,external_id,fetched_at,expires_at,hit_count FROM cache_entries ORDER BY fetched_at DESC LIMIT $p0", Math.Clamp(Qi(ctx, "size", 100000), 1, 1000000)), ctx);
+            return Ok(await keywords.ListAsync(Qi(ctx, "size", 100000)), ctx);
         });
-        app.MapDelete("/api/caches/{id:long}", async (long id, HttpContext ctx, Db db) =>
+        app.MapDelete("/api/keyword-cache/{id:long}", async (long id, HttpContext ctx, KeywordIndexService keywords) =>
         {
             ctx.Require("config");
-            return Ok(new { deleted = await db.ExecuteAsync("DELETE FROM cache_entries WHERE id=$p0", id) }, ctx);
+            return Ok(new { deleted = await keywords.DeleteAsync(id) }, ctx);
         });
-        app.MapPost("/api/caches/refresh", async (HttpContext ctx, Db db) =>
+        app.MapPost("/api/keyword-cache/clear", async (HttpContext ctx, KeywordIndexService keywords) =>
         {
             ctx.Require("config");
-            return Ok(new { deleted = await db.ExecuteAsync("DELETE FROM cache_entries") }, ctx);
+            return Ok(new { deleted = await keywords.ClearAsync() }, ctx);
+        });
+        app.MapPost("/api/keyword-cache/purge", async (HttpContext ctx, KeywordIndexService keywords) =>
+        {
+            ctx.Require("config");
+            return Ok(new { deleted = await keywords.PurgeExpiredAsync() }, ctx);
         });
     }
 
@@ -473,11 +479,12 @@ public static class Api
         {
             ctx.Require("match");
             var b = await Body(ctx);
-            matches.SetCacheDays(cfg.Current.CacheTtlDays);
             var fileId = L(b, "fileId");
-            var items = await matches.SearchForFileAsync(fileId, S(b, "title"), ctx.RequestAborted);
-            // 诊断信息仅供展示文件名规则命中情况，只读且不改变检索结果；match 权限(R2/R4)均可见。
-            var trace = await matches.TraceAsync(fileId);
+            var title = S(b, "title");
+            var items = await matches.SearchForFileAsync(fileId, title, ctx.RequestAborted);
+            // 诊断信息如实展示本次实际用于检索的名称：自动解析时为文件名规则结果，
+            // 人工输入（检索旁路）时为输入值本身；只读且不改变检索结果；match 权限(R2/R4)均可见。
+            var trace = await matches.TraceAsync(fileId, title);
             return Ok(new { candidates = items, trace }, ctx);
         });
         // 封面小图同源代理：浏览器不必直连外部图床；只允许白名单主机，避免 SSRF。
@@ -554,7 +561,8 @@ public static class Api
             ctx.Require("match");
             var b = await Body(ctx);
             var user = ctx.User.Identity.Name;
-            var result = await matches.ConfirmAsync(id, Dict(b, "edits"), user);
+            var keyword = S(b, "keyword");
+            var result = await matches.ConfirmAsync(id, Dict(b, "edits"), user, keyword);
             await auth.AuditAsync(ctx, "匹配确认", id.ToString(), "成功");
             var workId = Convert.ToInt64(result.GetType().GetProperty("workId")?.GetValue(result) ?? 0);
             var fileId = Convert.ToInt64(result.GetType().GetProperty("mediaFileId")?.GetValue(result) ?? 0);
@@ -619,8 +627,6 @@ public static class Api
             ctx.Require("match");
             var row = await db.FirstAsync("SELECT media_file_id FROM match_records WHERE id=$p0", id);
             if (row == null) throw new AppException("E-FILE", "记录不存在", 404);
-            matches.SetCacheDays(cfg.Current.CacheTtlDays);
-            await db.ExecuteAsync("DELETE FROM cache_entries WHERE cache_key LIKE $p0", "%" + id + "%");
             var items = await matches.SearchForFileAsync(Convert.ToInt64(row["media_file_id"]), null, ctx.RequestAborted);
             return Ok(new { candidates = items }, ctx);
         });
@@ -790,63 +796,7 @@ public static class Api
             return Results.Json(await db.QueryAsync("SELECT * FROM task_logs ORDER BY id DESC LIMIT 5000"));
         });
 
-        app.MapPost("/api/maintenance/reindex", async (HttpContext ctx, MaintenanceService m) =>
-        {
-            ctx.Require("config"); return Ok(await m.ReindexAsync(), ctx);
-        });
-        app.MapPost("/api/maintenance/repair", async (HttpContext ctx, MaintenanceService m) =>
-        {
-            ctx.Require("config"); return Ok(await m.RepairAsync(), ctx);
-        });
-        app.MapPost("/api/maintenance/backup", async (HttpContext ctx, MaintenanceService m, AuthService auth) =>
-        {
-            ctx.Require("config");
-            var path = await m.BackupAsync();
-            await auth.AuditAsync(ctx, "备份", path, "成功");
-            return Ok(new { path }, ctx);
-        });
-        app.MapPost("/api/maintenance/restore", async (HttpContext ctx, MaintenanceService m, AuthService auth) =>
-        {
-            ctx.Require("config");
-            var b = await Body(ctx);
-            var requested = S(b, "path");
-            try
-            {
-                var result = await m.RestoreAsync(requested);
-                await auth.AuditAsync(ctx, "恢复", requested, "成功");
-                return Ok(result, ctx);
-            }
-            catch (AppException ex)
-            {
-                // SEC-001：校验拒绝也留痕，便于发现对恢复接口的探测与滥用。
-                try { await auth.AuditAsync(ctx, "恢复", requested, "拒绝：" + ex.Message); }
-                catch (Exception auditEx) { app.Logger.LogWarning(auditEx, "恢复拒绝审计写入失败"); }
-                throw;
-            }
-        });
-        app.MapGet("/api/maintenance/migrations", (HttpContext ctx, Db db) =>
-        {
-            ctx.Require("config");
-            return Ok(new { version = db.ScalarAsync("SELECT version FROM config_version WHERE id=1").GetAwaiter().GetResult(), applied = true }, ctx);
-        });
-
-        // 封面补抓：状态只读展示；手动补抓入 Maintenance 队列异步执行，返回 taskId 供 /api/tasks 轮询。
-        app.MapGet("/api/maintenance/posters/status", async (HttpContext ctx, PosterBackfillService posters) =>
-        {
-            ctx.Require("view");
-            return Ok(await posters.StatusAsync(), ctx);
-        });
-        app.MapPost("/api/maintenance/posters/backfill", async (HttpContext ctx, TaskQueue queue, PosterBackfillService posters, AuthService auth) =>
-        {
-            ctx.Require("config");
-            // 后台任务在请求结束后异步执行，不能捕获 HttpContext；先在请求内取出操作者与用户名。
-            var operatorName = ctx.User.Identity.Name;
-            var id = await queue.EnqueueAsync("Maintenance",
-                (c, ct) => posters.RunOnceAsync(c.Report, ct, operatorName),
-                operatorName, "poster-backfill");
-            await auth.AuditAsync(ctx, "封面补抓", id, "已调度");
-            return Ok(new { taskId = id }, ctx);
-        });
+        // 旧的「缓存与维护」页面及其手动维护接口已整体下线；后台自动备份、保留期清理、封面补抓仍按配置静默运行。
 
         app.MapGet("/api/config", (HttpContext ctx, ConfigService cfg) =>
         {

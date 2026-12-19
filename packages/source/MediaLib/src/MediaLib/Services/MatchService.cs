@@ -13,15 +13,26 @@ public sealed class MatchService
     private readonly AnidbClient _anidb;
     private readonly CatalogService _catalog;
     private readonly PosterService _posters;
+    private readonly KeywordIndexService _keywords;
+    private readonly ILogger<MatchService> _logger;
 
-    public MatchService(Db db, ParserService parser, TmdbClient tmdb, AnidbClient anidb, CatalogService catalog, PosterService posters)
-    { _db = db; _parser = parser; _tmdb = tmdb; _anidb = anidb; _catalog = catalog; _posters = posters; }
+    public MatchService(Db db, ParserService parser, TmdbClient tmdb, AnidbClient anidb, CatalogService catalog, PosterService posters, KeywordIndexService keywords, ILogger<MatchService> logger = null)
+    { _db = db; _parser = parser; _tmdb = tmdb; _anidb = anidb; _catalog = catalog; _posters = posters; _keywords = keywords; _logger = logger; }
 
-    /// <summary>候选对照页用：只读返回该文件经文件名规则处理后的检索名称与命中规则明细。</summary>
-    public async Task<ParseTrace> TraceAsync(long fileId)
+    /// <summary>
+    /// 候选对照页用：只读返回本次实际用于检索的名称与命中规则明细。
+    /// titleOverride 非空时为用户手工输入——检索旁路，不经过任何文件名规则、不做修饰，
+    /// 因此诊断如实展示输入值本身（FromOverride=true），不展示文件名规则命中情况。
+    /// </summary>
+    public async Task<ParseTrace> TraceAsync(long fileId, string titleOverride = "")
     {
         var file = await _db.FirstAsync("SELECT path FROM media_files WHERE id=$p0", fileId);
         if (file == null) throw new AppException("E-FILE", "文件不存在", 404);
+        if (!string.IsNullOrWhiteSpace(titleOverride))
+        {
+            var input = titleOverride.Trim();
+            return new ParseTrace(input, input, new List<string>(), "人工输入（检索旁路，未经文件名规则）", new List<string> { input }, true);
+        }
         return _parser.Trace((string)file["path"]);
     }
 
@@ -33,22 +44,59 @@ public sealed class MatchService
         var overridden = !string.IsNullOrWhiteSpace(titleOverride);
         // 只使用文件名修正/解析出的候选（已不含父目录），TMDB 搜索原生覆盖原名/译名/also known as，
         // AniDB 用标题转储做别名匹配；若两源均无结果，直接返回空列表交人工检索，不再拿目录名兜底。
-        var titles = (overridden ? new[] { titleOverride } : parse.Candidates.Take(3))
+        var titles = (overridden ? new[] { titleOverride.Trim() } : parse.Candidates.Take(3))
             .Where(t => !string.IsNullOrWhiteSpace(t)).Take(3).ToList();
         if (titles.Count == 0) return new();
-        // 手工输入片名时按输入文本重新判断剧集数/年份：原文件名可能带集数（如 "- 08"），
-        // 但用户输入的可能是电影名，沿用旧解析会把检索限定成 tv 导致查不到。
-        var searchParse = overridden ? _parser.Parse(titleOverride) : parse;
-        // 同时提取到片名与剧集数 → 只检索剧集/电视类，不检索电影类；
-        // 仅提取到片名（无剧集数）→ 电影与电视都检索。AniDB 本身即剧集类来源，始终参与。
-        var hasEpisode = searchParse.Episode.HasValue && (overridden || searchParse.Candidates.Count > 0);
+        // 人工输入是检索旁路：不经过任何文件名规则、不做任何修饰，原始输入直接提交检索。
+        // 因此不从输入提取剧集数/年份——某些片名确实包含类似年代的数字或其它字符，
+        // 这些字符应原样作为检索词，绝不能被当成 year 过滤条件或剧集判定而把结果查丢。
+        // 电影与电视都查（hasEpisode=false）、不加年份过滤（year=null）。
+        // 详情补全的类型沿用文件名解析结果：它来自文件上下文而非输入修饰，且 external_id 自带类型前缀优先。
+        var hasEpisode = !overridden && parse.Episode.HasValue && parse.Candidates.Count > 0;
+        var searchYear = overridden ? (int?)null : parse.Year;
+        var searchType = parse.Type;
         var candidates = new List<CandidateRecord>();
+        // 历史对照命中置顶：先用检索关键词或文件名查已确认过的作品，包装为高置信候选放最前。
+        // 仍继续查外部 API（下方），并按 source|external_id 去重，避免同一作品重复出现。
+        var fromHistory = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // 去重：已出现过的 source|external_id
+        var historyKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // 标记：来自历史对照的键
+        try
+        {
+            var hits = await _keywords.LookupAsync(titles.FirstOrDefault() ?? "", (string)file["path"]);
+            foreach (var hit in hits)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(hit.Source) || string.IsNullOrWhiteSpace(hit.ExternalId)) continue;
+                var work = await _db.FirstAsync("SELECT title,original_title,overview,year,episode_count,release_date FROM works WHERE id=$p0", hit.WorkId);
+                if (work == null) continue;
+                var key = hit.Source + "|" + hit.ExternalId;
+                if (!fromHistory.Add(key)) continue;
+                historyKeys.Add(key);
+                candidates.Add(new CandidateRecord(
+                    hit.Source, hit.ExternalId,
+                    work["title"] as string ?? hit.Title,
+                    work["original_title"] as string ?? "",
+                    work["overview"] as string ?? "",
+                    work["year"] == null ? null : Convert.ToInt32(work["year"]),
+                    work["episode_count"] == null ? null : Convert.ToInt32(work["episode_count"]),
+                    null, new(), new(), 99.0, "", work["release_date"] as string ?? "", null));
+            }
+        }
+        catch (Exception ex) { _logger?.LogWarning(ex, "检索关键词对照命中失败（fileId={FileId}）", fileId); }
         foreach (var t in titles)
         {
             ct.ThrowIfCancellationRequested();
-            try { candidates.AddRange(await _tmdb.SearchAsync(t, searchParse.Year, hasEpisode, ct)); }
+            try
+            {
+                foreach (var c in await _tmdb.SearchAsync(t, searchYear, hasEpisode, ct))
+                    if (fromHistory.Add(c.Source + "|" + c.ExternalId)) candidates.Add(c);
+            }
             catch (AppException) { }
-            try { candidates.AddRange(await _anidb.SearchAsync(t, ct)); }
+            try
+            {
+                foreach (var c in await _anidb.SearchAsync(t, ct))
+                    if (fromHistory.Add(c.Source + "|" + c.ExternalId)) candidates.Add(c);
+            }
             catch (AppException) { }
         }
         // 详情补全（取前 3 个高置信候选）
@@ -56,7 +104,7 @@ public sealed class MatchService
         {
             try
             {
-                var detail = cand.Source == "TMDB" ? await _tmdb.DetailsAsync(cand.ExternalId, searchParse.Type, ct) : await _anidb.HttpAnimeAsync(cand.ExternalId, ct);
+                var detail = cand.Source == "TMDB" ? await _tmdb.DetailsAsync(cand.ExternalId, searchType, ct) : await _anidb.HttpAnimeAsync(cand.ExternalId, ct);
                 if (detail != null) candidates[candidates.IndexOf(cand)] = detail with { Confidence = cand.Confidence, Source = cand.Source };
             }
             catch (AppException) { }
@@ -65,11 +113,10 @@ public sealed class MatchService
         candidates = candidates.Where(c => (c.Overview ?? "").Trim().Length >= 4).ToList();
         foreach (var rec in candidates)
         {
-            await _db.ExecuteAsync(@"INSERT INTO match_records(media_file_id,source,external_id,confidence,payload,fetched_at,cache_expires_at,state)
-              VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,'Candidate')
+            await _db.ExecuteAsync(@"INSERT INTO match_records(media_file_id,source,external_id,confidence,payload,fetched_at,state)
+              VALUES($p0,$p1,$p2,$p3,$p4,$p5,'Candidate')
               ON CONFLICT(media_file_id,source,external_id) DO UPDATE SET confidence=excluded.confidence,payload=excluded.payload,fetched_at=excluded.fetched_at,state='Candidate'",
-              fileId, rec.Source, rec.ExternalId, rec.Confidence, Api.J(rec),
-              Db.NowText(), DateTime.UtcNow.AddDays(Math.Min(180, _cfgDays)).ToString("o"));
+              fileId, rec.Source, rec.ExternalId, rec.Confidence, Api.J(rec), Db.NowText());
         }
         var idRows = await _db.QueryAsync("SELECT id,source,external_id FROM match_records WHERE media_file_id=$p0 AND state='Candidate'", fileId);
         var ids = idRows.ToDictionary(r => (string)r["source"] + "|" + (string)r["external_id"], r => Convert.ToInt64(r["id"]));
@@ -79,12 +126,10 @@ public sealed class MatchService
             source = c.Source, externalId = c.ExternalId, title = c.Title, originalTitle = c.OriginalTitle,
             posterUrl = c.PosterUrl,
             overview = Truncate(c.Overview, 220), year = c.Year, episodeCount = c.EpisodeCount,
-            cast = c.Cast.Take(8).Select(p => new { p.Name, p.Character }), confidence = Math.Round(c.Confidence, 1)
+            cast = c.Cast.Take(8).Select(p => new { p.Name, p.Character }), confidence = Math.Round(c.Confidence, 1),
+            fromHistory = historyKeys.Contains(c.Source + "|" + c.ExternalId)
         }).Cast<object>().ToList();
     }
-
-    private int _cfgDays = 180;
-    public void SetCacheDays(int days) => _cfgDays = days;
 
     /// <summary>
     /// 待确认列表：只返回自动处理判定为需人工的文件（NeedsReview）。
@@ -201,7 +246,7 @@ public sealed class MatchService
             "UPDATE media_files SET match_state='NeedsReview',updated_at=$p0 WHERE id=$p1 AND match_state='Pending'",
             Db.NowText(), fileId);
 
-    public async Task<object> ConfirmAsync(long recordId, Dictionary<string, string> edits, string user)
+    public async Task<object> ConfirmAsync(long recordId, Dictionary<string, string> edits, string user, string searchKeyword = null)
     {
         var row = await _db.FirstAsync("SELECT * FROM match_records WHERE id=$p0", recordId);
         if (row == null) throw new AppException("E-FILE", "匹配记录不存在", 404);
@@ -227,6 +272,15 @@ public sealed class MatchService
             edits?.Count > 0 ? JsonSerializer.Serialize(rec) : null, recordId);
         await _db.ExecuteAsync("UPDATE match_records SET state='Ignored' WHERE media_file_id=$p0 AND id<>$p1 AND state='Candidate'", fileId, recordId);
         await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'匹配确认',$p1,'成功',$p2)", user, recordId, Db.NowText());
+        // 检索关键词↔作品对照：人工输入用输入值，自动确认用文件名解析片名。失败不影响主流程。
+        try
+        {
+            var keyword = !string.IsNullOrWhiteSpace(searchKeyword)
+                ? searchKeyword
+                : (_parser.Parse((string)(await _db.FirstAsync("SELECT path FROM media_files WHERE id=$p0", fileId))["path"]).Candidates.FirstOrDefault());
+            await _keywords.RecordAsync(keyword, fileId, workId, rec.Source);
+        }
+        catch (Exception ex) { _logger?.LogWarning(ex, "检索关键词对照记录失败（fileId={FileId}）", fileId); }
         return new { workId, mediaFileId = fileId, confirmed = true };
     }
 

@@ -12,6 +12,8 @@ const rulesDialog = ref(false)
 const pending = ref<any[]>([]), candidates = ref<any[]>([]), currentFile = ref<any>(null), title = ref('')
 // 文件名规则诊断：点击「检索」时随结果返回，展示用于检索的名称与命中规则
 const trace = ref<any>(null)
+// 本次实际用于检索的关键词：确认入库时随作品一起记入对照索引（人工输入=输入值，自动=解析片名）
+const activeKeyword = ref('')
 const edits = ref<Record<string,string>>({}), loading = ref(false)
 // 列表搜索：一个关键词同时匹配文件名（path）与作品名（hit_title），大小写不敏感
 const pendingQuery = ref(''), confirmedQuery = ref('')
@@ -132,19 +134,21 @@ async function skipOne(f: any) { await skipFiles([f.id]) }
 async function skipSelected() { await skipFiles([...selected.value]) }
 async function search(f: any, useTitle = false) {
   const override = useTitle ? (title.value || '').trim() : ''
-  currentFile.value = f; candidates.value = []; edits.value = {}; trace.value = null; loading.value = true
+  currentFile.value = f; candidates.value = []; edits.value = {}; trace.value = null; activeKeyword.value = ''; loading.value = true
   // 从「检索」进入时清空输入框；从「重新检索」进入时保留并把输入片名传给后端
   if (!useTitle) title.value = ''
   try {
     const r = await api.post('/api/matches/search', { fileId: f.id, title: override })
     candidates.value = r.candidates || []
     trace.value = r.trace || null
+    // 实际用于检索的词：输入覆盖时就是输入值，否则取文件名解析出的首个检索名
+    activeKeyword.value = override || (r.trace?.searchTitles?.[0] || '')
   }
   catch (e) { store.error(e) } finally { loading.value = false }
 }
 async function confirm(c: any) {
   try {
-    const r = await api.post(`/api/matches/${c.recordId || c.id}/confirm`, { edits: edits.value })
+    const r = await api.post(`/api/matches/${c.recordId || c.id}/confirm`, { edits: edits.value, keyword: activeKeyword.value })
     currentFile.value = null
     if (r?.taskId) {
       // 确认即整理：接入后台整理任务进度；成功时同名文件已自动确认并整理
@@ -291,13 +295,13 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
           <div class="toolbar"><input v-model="title" class="grow" type="text" placeholder="可输入片名覆盖解析结果（回车检索）" @keyup.enter="search(currentFile, true)" /><button class="btn primary" :disabled="loading" @click="search(currentFile, true)">{{ loading ? '检索中…' : '重新检索' }}</button></div>
           <div class="path small muted">{{ currentFile.path }}</div>
           <div v-if="trace" class="parse-trace small" style="margin-top:6px;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel)">
-            <div><span class="muted">经过文件名规则，用于检索的名称：</span>
+            <div><span class="muted">{{ trace.fromOverride ? '实际用于检索的输入片名（检索旁路，未经文件名规则）：' : '经过文件名规则，用于检索的名称：' }}</span>
               <template v-if="trace.searchTitles && trace.searchTitles.length">
                 <code v-for="(t,i) in trace.searchTitles" :key="'st'+i">{{ t }}<span v-if="i < trace.searchTitles.length - 1"> · </span></code>
               </template>
               <span v-else class="muted">无可用片名</span>
             </div>
-            <div style="margin-top:4px"><span class="muted">命中规则：</span>
+            <div v-if="!trace.fromOverride" style="margin-top:4px"><span class="muted">命中规则：</span>
               <template v-if="trace.matchedIgnoreRules && trace.matchedIgnoreRules.length">
                 <span class="tag" v-for="(r,i) in trace.matchedIgnoreRules" :key="'ig'+i" style="margin-right:4px">忽略/替换 · {{ r }}</span>
               </template>
@@ -308,7 +312,7 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
           <div v-if="!candidates.length && !loading" class="empty">无候选。请检查外部 API 凭据与网络连接。</div>
           <div v-for="(c,i) in candidatePaging.paged.value" :key="i" class="card" style="box-shadow:none;margin-top:12px">
             <div v-if="c.posterUrl" class="candidate-poster"><img :src="posterSrc(c.posterUrl)" :alt="c.title" loading="lazy" /></div>
-            <div class="card-head"><strong>{{ c.title }}</strong><span class="tag" :class="c.confidence >= 85 ? 'ok' : 'warn'">{{ c.source }} · {{ c.confidence }}</span></div>
+            <div class="card-head"><strong>{{ c.title }}</strong><span v-if="c.fromHistory" class="tag ok" style="margin-left:4px">历史匹配</span><span class="tag" :class="c.confidence >= 85 ? 'ok' : 'warn'">{{ c.source }} · {{ c.confidence }}</span></div>
             <div class="kv small">
               <div class="k">原名 / 年份</div><div>{{ c.originalTitle || '—' }} / {{ c.year || '—' }}</div>
               <div class="k">剧集数</div><div>{{ c.episodeCount || '—' }}</div>

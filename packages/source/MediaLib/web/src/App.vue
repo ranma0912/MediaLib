@@ -22,7 +22,7 @@ const groups = [
     { path: '/tasks', label: '任务队列', icon: '⧖' },
     { path: '/watch', label: '监控事件', icon: '◉' },
     { path: '/logs', label: '日志中心', icon: '≡' },
-    { path: '/maintenance', label: '缓存与维护', icon: '⚙', permission: 'config' }
+    { path: '/keyword-cache', label: '检索缓存', icon: '⚡', permission: 'config' }
   ] },
   { name: '系统', items: [
     { path: '/settings', label: '系统设置', icon: '⚙', permission: 'config' },

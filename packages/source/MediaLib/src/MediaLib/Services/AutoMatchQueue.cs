@@ -19,14 +19,12 @@ public sealed class AutoMatchQueue : BackgroundService
     private readonly Db _db;
     private readonly IHubContext<ProgressHub> _hub;
     private readonly MatchService _matches;
-    private readonly ConfigService _cfg;
     private readonly OrganizeService _organize;
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _cts = new();
     private const string TaskType = "AutoMatch";
 
-    public AutoMatchQueue(Db db, IHubContext<ProgressHub> hub, MatchService matches, ConfigService cfg,
-        OrganizeService organize)
-    { _db = db; _hub = hub; _matches = matches; _cfg = cfg; _organize = organize; }
+    public AutoMatchQueue(Db db, IHubContext<ProgressHub> hub, MatchService matches, OrganizeService organize)
+    { _db = db; _hub = hub; _matches = matches; _organize = organize; }
 
     /// <summary>
     /// 入队一个自动匹配任务；若已有排队的任务则直接复用，返回 taskId 与是否新入队。
@@ -70,7 +68,6 @@ public sealed class AutoMatchQueue : BackgroundService
                 Db.NowText(), env.Id);
             await PushAsync(new ProgressMessage(env.Id, TaskType, 0, "正在检索媒体信息", 0, 0, "Running"));
 
-            _matches.SetCacheDays(_cfg.Current.CacheTtlDays);
             // payload 中带 fileIds 时只处理本次新增/变更文件，否则全量兜底
             var fileIds = ParseFileIds(env.Payload);
             // 进度分段：检索+自动确认占 0~60%，自动整理落盘占 60~100%

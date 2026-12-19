@@ -15,9 +15,10 @@ public sealed class ConfirmOrganizeFlow
     private readonly OrganizeService _organize;
     private readonly ParserService _parser;
     private readonly CatalogService _catalog;
+    private readonly KeywordIndexService _keywords;
 
-    public ConfirmOrganizeFlow(Db db, OrganizeService organize, ParserService parser, CatalogService catalog)
-    { _db = db; _organize = organize; _parser = parser; _catalog = catalog; }
+    public ConfirmOrganizeFlow(Db db, OrganizeService organize, ParserService parser, CatalogService catalog, KeywordIndexService keywords)
+    { _db = db; _organize = organize; _parser = parser; _catalog = catalog; _keywords = keywords; }
 
     /// <summary>
     /// 整理首发文件；仅当物理落盘成功时，联动同名待确认文件。
@@ -83,6 +84,14 @@ public sealed class ConfirmOrganizeFlow
                 now, id);
             if (advanced == 0) continue;
             await _catalog.RefreshFtsAsync(new[] { id });
+            // 检索关键词对照：同名联动文件用自身文件名解析片名，指向复用的首发作品。
+            try
+            {
+                var linkedPath = await _db.FirstAsync("SELECT path FROM media_files WHERE id=$p0", id);
+                var ownTitle = linkedPath == null ? "" : ExtractTitle((string)linkedPath["path"]);
+                await _keywords.RecordAsync(ownTitle, id, workId, source);
+            }
+            catch { /* 对照记录失败不影响联动确认 */ }
             await _db.ExecuteAsync("INSERT INTO audit_logs(user,action,target,result,at) VALUES($p0,'同名联动确认',$p1,'成功',$p2)",
                 user ?? "system", id, now);
             confirmedIds.Add(id);

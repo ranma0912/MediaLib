@@ -41,6 +41,20 @@ public sealed class Db
             cmd.CommandText = "PRAGMA journal_mode=WAL; " + Schema.Sql;
             await cmd.ExecuteNonQueryAsync();
         }
+        // 对照缓存结构升级：该表尚未发布，开发库若已有旧结构（唯一键/来源列/过期列不同）直接重建。
+        using (var info = c.CreateCommand())
+        {
+            info.CommandText = "PRAGMA table_info(match_keyword_index)";
+            using var reader = await info.ExecuteReaderAsync();
+            var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (await reader.ReadAsync()) columns.Add(reader["name"] as string ?? "");
+            if (columns.Count > 0 && (!columns.Contains("work_id_source") || !columns.Contains("expires_at") || !columns.Contains("hit_count")))
+            {
+                using var rebuild = c.CreateCommand();
+                rebuild.CommandText = "DROP TABLE match_keyword_index; " + Schema.KeywordIndexDdl;
+                await rebuild.ExecuteNonQueryAsync();
+            }
+        }
         // 兼容升级：旧库已存在 works 表时补列（CREATE TABLE IF NOT EXISTS 不会加新列）
         using (var info = c.CreateCommand())
         {
@@ -231,6 +245,29 @@ public sealed class Db
 
 public static class Schema
 {
+    /// <summary>对照缓存表的独立 DDL，供旧结构升级时原样重建；需与 Sql 中同名表定义保持一致。</summary>
+    public const string KeywordIndexDdl = @"
+CREATE TABLE IF NOT EXISTS match_keyword_index (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ keyword TEXT NOT NULL,
+ keyword_norm TEXT NOT NULL,
+ file_path TEXT NOT NULL DEFAULT '',
+ file_path_norm TEXT NOT NULL DEFAULT '',
+ work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+ work_type TEXT NOT NULL DEFAULT '',
+ work_source TEXT NOT NULL DEFAULT '',
+ work_id_source TEXT NOT NULL DEFAULT '',
+ work_external_id TEXT NOT NULL DEFAULT '',
+ work_title TEXT NOT NULL DEFAULT '',
+ confirmed_at TEXT NOT NULL,
+ expires_at TEXT NOT NULL DEFAULT '',
+ hit_count INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(keyword_norm, file_path_norm, work_id)
+);
+CREATE INDEX IF NOT EXISTS ix_mki_keyword_norm ON match_keyword_index(keyword_norm);
+CREATE INDEX IF NOT EXISTS ix_mki_file_path_norm ON match_keyword_index(file_path_norm);
+CREATE INDEX IF NOT EXISTS ix_mki_expires_at ON match_keyword_index(expires_at);";
+
     public const string Sql = @"
 CREATE TABLE IF NOT EXISTS media_files (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -330,6 +367,29 @@ CREATE TABLE IF NOT EXISTS match_records (
 );
 CREATE INDEX IF NOT EXISTS ix_match_state ON match_records(state);
 CREATE INDEX IF NOT EXISTS ix_match_records_media_file_state ON match_records(media_file_id, state);
+-- 检索关键词↔作品对照缓存：任何形式确认入库时记录「实际用于检索的关键词」与文件、作品要素。
+-- 同一（关键词 + 文件名 + 作品）只保留一条最新记录；不同关键词/文件名对同一作品各记一条。
+-- 退出机制沿用来源缓存：expires_at 到期即失效，由维护后台定期清理，查询侧也跳过过期行。
+CREATE TABLE IF NOT EXISTS match_keyword_index (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ keyword TEXT NOT NULL,
+ keyword_norm TEXT NOT NULL,
+ file_path TEXT NOT NULL DEFAULT '',
+ file_path_norm TEXT NOT NULL DEFAULT '',
+ work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+ work_type TEXT NOT NULL DEFAULT '',
+ work_source TEXT NOT NULL DEFAULT '',
+ work_id_source TEXT NOT NULL DEFAULT '',
+ work_external_id TEXT NOT NULL DEFAULT '',
+ work_title TEXT NOT NULL DEFAULT '',
+ confirmed_at TEXT NOT NULL,
+ expires_at TEXT NOT NULL DEFAULT '',
+ hit_count INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(keyword_norm, file_path_norm, work_id)
+);
+CREATE INDEX IF NOT EXISTS ix_mki_keyword_norm ON match_keyword_index(keyword_norm);
+CREATE INDEX IF NOT EXISTS ix_mki_file_path_norm ON match_keyword_index(file_path_norm);
+CREATE INDEX IF NOT EXISTS ix_mki_expires_at ON match_keyword_index(expires_at);
 CREATE TABLE IF NOT EXISTS plan_sets (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  trigger TEXT NOT NULL DEFAULT 'manual',

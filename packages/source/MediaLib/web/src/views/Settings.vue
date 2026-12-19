@@ -47,7 +47,7 @@ const labels: Record<string, string> = {
   'scan.roots': '扫描根目录', 'scan.excludePatterns': '排除规则', 'scan.extWhitelist': '扩展名白名单',
   'scan.hashEnabled': '启用文件哈希抽检', 'scan.recursive': '递归扫描子目录',
   'match.sourcePriority': '数据源优先级', 'match.autoThreshold': '自动确认阈值（分）',
-  'match.language': '检索语言', 'match.region': '地区', 'match.cacheTtlDays': '匹配缓存有效期（天）',
+  'match.language': '检索语言', 'match.region': '地区', 'match.cacheTtlDays': '缓存有效期（天，来源与检索对照共用）',
   'tmdb.credential': 'TMDB Bearer 令牌', 'tmdb.apiKey': 'TMDB API 密钥',
   'tmdb.useBearer': '优先使用 Bearer 认证', 'tmdb.timeoutMs': 'TMDB 请求超时（毫秒，最低 8000）', 'tmdb.retryMax': 'TMDB 最大重试次数',
   'tmdb.proxyUrl': 'TMDB 代理地址（重启生效，留空则直连）', 'tmdb.maxRequestsPerSecond': 'TMDB 每秒最大请求数（合规节流，1-40）',
