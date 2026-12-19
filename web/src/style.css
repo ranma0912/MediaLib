@@ -93,7 +93,14 @@ input.grow { flex: 1; }
 .tag { display: inline-block; padding: 2px 7px; border-radius: 4px; background: #eef2ff; color: #4338ca; font-size: 11px; margin-right: 4px; }
 .tag.ok { background: #ecfdf5; color: var(--ok); }
 .tag.err { background: #fef2f2; color: var(--danger); }
+.tag.crit { background: #7f1d1d; color: #fff; }
 .tag.warn { background: #fff7ed; color: #b45309; }
+/* 统一日志：来源标签与仪表板跳转定位行 */
+.tag.task { background: #eef2ff; color: #4338ca; }
+.tag.runtime { background: #f1f5f9; color: #475569; }
+tr.focused { background: #fef9c3; }
+tr.focused td { font-weight: 600; }
+.detail-box { display: grid; gap: 10px; padding: 10px 12px; background: #f8fafc; border-left: 3px solid var(--accent); border-radius: 4px; }
 mark { background: #fde68a; padding: 0 2px; }
 .empty { padding: 36px; text-align: center; color: var(--muted); }
 .toasts { position: fixed; top: 72px; right: 24px; z-index: 50; display: grid; gap: 8px; }

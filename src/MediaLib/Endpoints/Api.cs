@@ -251,16 +251,49 @@ public static class Api
             await auth.AuditAsync(ctx, "创建用户", S(b, "userName"), ok ? "成功" : "已存在");
             return Ok(new { created = ok }, ctx);
         });
+        // 关键操作审计：服务端按时间(from/to)、用户、动作、对象(target)、结果筛选 + 分页。
+        // at 为 UTC "o" 格式定长字符串，可直接字典序比较；from 为含起算点，to 为次日零点（不含）。
+        // 文本条件统一用 instr(lower(...)) 做包含匹配，避免 LIKE 通配符被当成查询语法。
         app.MapGet("/api/audit", async (HttpContext ctx, Db db) =>
         {
             ctx.Require("audit");
-            return Ok(await db.QueryAsync("SELECT * FROM audit_logs ORDER BY at DESC LIMIT $p0", Math.Clamp(Qi(ctx, "size", 100000), 1, 1000000)), ctx);
+            var where = new List<string>();
+            var args = new List<object>();
+
+            var from = Q(ctx, "from").Trim();
+            var to = Q(ctx, "to").Trim();
+            if (from.Length > 0) { where.Add($"at >= $p{args.Count}"); args.Add(from); }
+            if (to.Length > 0) { where.Add($"at < $p{args.Count}"); args.Add(to); }
+
+            void Contains(string column, string key)
+            {
+                var val = Q(ctx, key).Trim();
+                if (val.Length == 0) return;
+                where.Add($"instr(lower({column}), lower($p{args.Count})) > 0");
+                args.Add(val);
+            }
+            Contains("user", "user");
+            Contains("action", "action");
+            Contains("target", "target");
+            Contains("result", "result");
+
+            var filter = where.Count == 0 ? "" : " WHERE " + string.Join(" AND ", where);
+            var page = Math.Max(1, Qi(ctx, "page", 1));
+            var size = Math.Clamp(Qi(ctx, "size", 30), 1, 100000);
+            var total = await db.CountAsync("SELECT COUNT(*) FROM audit_logs" + filter, args.ToArray());
+            args.Add(size);
+            args.Add((page - 1) * size);
+            var items = await db.QueryAsync(
+                "SELECT id,user,action,target,result,at FROM audit_logs" + filter +
+                $" ORDER BY at DESC, id DESC LIMIT $p{args.Count - 2} OFFSET $p{args.Count - 1}",
+                args.ToArray());
+            return Ok(new { items, total, page, size }, ctx);
         });
     }
 
     private static void MapQuery(WebApplication app)
     {
-        app.MapGet("/api/dashboard", async (HttpContext ctx, MaintenanceService maintenance, WatchService watch, TaskQueue queue, Db db, ResourceMonitor resources) =>
+        app.MapGet("/api/dashboard", async (HttpContext ctx, MaintenanceService maintenance, WatchService watch, TaskQueue queue, Db db, ResourceMonitor resources, UnifiedLogService unifiedLogs) =>
         {
             ctx.Require("view");
             var health = await maintenance.HealthAsync();
@@ -269,7 +302,8 @@ public static class Api
                 health,
                 watchers = watch.Health(),
                 activeTasks = await queue.CountActiveAsync(),
-                recentAlerts = await db.QueryAsync("SELECT * FROM task_logs WHERE level IN ('Error','Critical') ORDER BY created_at DESC LIMIT 10"),
+                // 只展示最严重错误（Error/Critical），带统一 id 供点击跳转到日志中心定位
+                recentAlerts = await unifiedLogs.SevereAsync(10),
                 resources = resources.Sample(),
                 compliance = new
                 {
@@ -701,6 +735,24 @@ public static class Api
             return Ok(new { taskId }, ctx);
         });
 
+        // 统一日志：任务日志 + 后端运行日志合并为单一按时间倒序数据源。
+        // 支持时间(from/to)、级别(level)、分类(category)、概要(keyword)筛选；
+        // focus 传入条目 id 时自动定位到其所在页并标记 focused，供仪表板跳转。
+        app.MapGet("/api/logs/unified", async (HttpContext ctx, UnifiedLogService logs) =>
+        {
+            ctx.Require("view");
+            return Ok(await logs.QueryAsync(
+                Qi(ctx, "page", 1), Qi(ctx, "size", 30),
+                Q(ctx, "level"), Q(ctx, "category"), Q(ctx, "q"),
+                Q(ctx, "from"), Q(ctx, "to"), Q(ctx, "focus")), ctx);
+        });
+        app.MapGet("/api/logs/unified/detail", async (HttpContext ctx, UnifiedLogService logs) =>
+        {
+            ctx.Require("view");
+            var item = await logs.DetailAsync(Q(ctx, "id"));
+            return item == null ? Results.NotFound(new { error = "日志条目不存在" }) : Ok(item, ctx);
+        });
+
         // 任务日志：服务端分页，按日志时间倒序；第一页即最近 size 条，避免一次性拉取全表。
         app.MapGet("/api/logs", async (HttpContext ctx, Db db) =>
         {
@@ -804,7 +856,11 @@ public static class Api
             {
                 var parts = p.Name.Split('.', 2);
                 if (parts.Length != 2) continue;
-                items.Add(new ConfigItem(parts[0], parts[1], p.Value.ToString()));
+                // 按 Definitions 补齐 ValueType/IsCredential，否则 ConfigValidator 会因默认 String
+                // 跳过 Int 范围、Bool、Json 校验（数值越界等脏数据被静默写入）。
+                var def = ConfigService.Definitions.FirstOrDefault(d => d.Group == parts[0] && d.Key == parts[1]);
+                items.Add(new ConfigItem(parts[0], parts[1], p.Value.ToString(),
+                    def?.ValueType ?? "String", def?.RequiresRestart ?? false, def?.IsCredential ?? false));
             }
             // 写库前逐项校验：任一配置不合规则整批拒绝，避免脏数据静默生效。
             var issues = ConfigValidator.ValidateAll(items);
@@ -825,7 +881,10 @@ public static class Api
             {
                 var parts = p.Name.Split('.', 2);
                 if (parts.Length != 2) continue;
-                items.Add(new ConfigItem(parts[0], parts[1], p.Value.ToString()));
+                // 与 PUT /api/config 同构：按 Definitions 补齐 ValueType，保证预校验与写库校验一致。
+                var def = ConfigService.Definitions.FirstOrDefault(d => d.Group == parts[0] && d.Key == parts[1]);
+                items.Add(new ConfigItem(parts[0], parts[1], p.Value.ToString(),
+                    def?.ValueType ?? "String", def?.RequiresRestart ?? false, def?.IsCredential ?? false));
             }
             var issues = ConfigValidator.ValidateAll(items);
             return Ok(new { valid = issues.Count == 0, issues }, ctx);

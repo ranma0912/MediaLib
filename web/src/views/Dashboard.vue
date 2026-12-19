@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, computed } from 'vue'
+import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { useAppStore } from '../stores/app'
 import Pager from '../components/Pager.vue'
 import { usePaging } from '../composables/usePaging'
 
 const store = useAppStore()
+const router = useRouter()
 const data = ref<any>(null)
 const resources = computed(() => data.value?.resources || null)
 const watcherRows = computed(() => Object.entries(data.value?.watchers || {}).map(([k, v]: any) => ({ key: k, ...v })))
@@ -30,6 +32,11 @@ onMounted(async () => {
 onUnmounted(() => {
   if (refreshTimer !== undefined) window.clearInterval(refreshTimer)
 })
+
+function openAlert(a: any) {
+  if (!a?.id) return
+  router.push({ path: '/logs', query: { focus: a.id } })
+}
 
 function fmtBytes(v: any) {
   const n = Number(v || 0)
@@ -125,10 +132,16 @@ function clampPct(v: any) {
         </div>
         <div class="card">
           <div class="card-head"><h3>最近错误与告警</h3><router-link class="small" to="/logs">查看全部 →</router-link></div>
-          <div v-if="!alertRows.length" class="empty small">最近没有错误。</div>
+          <div class="small muted" style="margin-bottom:6px">仅展示最严重错误（Error / Critical），点击条目跳转到日志中心对应记录。</div>
+          <div v-if="!alertRows.length" class="empty small">最近没有严重错误。</div>
           <template v-else>
-            <table><thead><tr><th>时间</th><th>类别</th><th>消息</th></tr></thead><tbody>
-              <tr v-for="a in alertPaging.paged.value" :key="a.id"><td class="small">{{ a.created_at }}</td><td><span class="tag err">{{ a.error_code || a.level }}</span></td><td class="small">{{ a.message }}</td></tr>
+            <table><thead><tr><th>发生时间</th><th>级别</th><th>分类</th><th>错误信息概要</th></tr></thead><tbody>
+              <tr v-for="a in alertPaging.paged.value" :key="a.id" style="cursor:pointer" @click="openAlert(a)">
+                <td class="small">{{ a.time }}</td>
+                <td><span class="tag err">{{ a.level }}</span></td>
+                <td class="small">{{ a.category || '—' }}</td>
+                <td class="small">{{ a.summary }}</td>
+              </tr>
             </tbody></table>
             <Pager :total="alertPaging.total.value" v-model:page="alertPaging.page.value" :page-size="30" />
           </template>

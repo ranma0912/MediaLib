@@ -113,6 +113,7 @@ builder.Services.AddSingleton<VersionService>();
 builder.Services.AddSingleton<UpdateCheckService>();
 builder.Services.AddSingleton<SelfUpdateService>();
 builder.Services.AddSingleton<RuntimeLogService>();
+builder.Services.AddSingleton<UnifiedLogService>();
 builder.Services.AddSingleton<RestartSupervisor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TaskQueue>());
 builder.Services.AddSingleton<TaskQueue>();

@@ -3,6 +3,8 @@ import { ref, onMounted, computed } from 'vue'
 import { api } from '../api/client'
 import { useAppStore } from '../stores/app'
 import ComboBox from '../components/ComboBox.vue'
+import Pager from '../components/Pager.vue'
+import { usePaging } from '../composables/usePaging'
 
 const store = useAppStore()
 const items = ref<any[]>([]), draft = ref<Record<string,string>>({}), tab = ref('scan')
@@ -65,6 +67,9 @@ const labels: Record<string, string> = {
   'watch.connectionCheckIntervalMs': '连接检查间隔（毫秒）', 'watch.openProbeEnabled': '启用占用探测',
   'queue.maxConcurrencyByType': '各类任务并发数', 'queue.retryBackoffMs': '重试退避（毫秒）',
   'exec.lockTimeoutMs': '文件锁等待超时（毫秒）',
+  'poster.enabled': '启用封面自动补抓', 'poster.intervalHours': '封面补抓间隔（小时）',
+  'poster.batchSize': '封面补抓每批数量', 'poster.maxFailures': '封面补抓失败冷却阈值（次）',
+  'poster.cooldownDays': '封面补抓失败冷却时长（天）',
   'auth.mode': '认证模式', 'auth.auditEnabled': '启用审计日志',
   'ops.logLevel': '日志级别', 'ops.cachePath': '缓存目录',
   'ops.backupIntervalMinutes': '自动备份间隔（分钟）', 'ops.backupRetention': '备份保留份数',
@@ -110,6 +115,10 @@ const options: Record<string, string[]> = {
   'watch.selfSuppressWindowMs': ['3000', '5000', '10000'], 'watch.pollIntervalMs': ['30000', '60000', '300000'],
   'watch.connectionCheckIntervalMs': ['10000', '30000', '60000'], 'watch.openProbeEnabled': ['true', 'false'],
   'queue.retryBackoffMs': ['500', '1000', '2000', '5000'], 'exec.lockTimeoutMs': ['10000', '30000', '60000'],
+  // 封面自动补抓
+  'poster.enabled': ['true', 'false'], 'poster.intervalHours': ['6', '12', '24', '48', '72'],
+  'poster.batchSize': ['20', '50', '100', '200'], 'poster.maxFailures': ['3', '5', '10'],
+  'poster.cooldownDays': ['1', '3', '7', '30'],
   // 认证与系统参数
   'auth.mode': ['App', 'None'], 'auth.auditEnabled': ['true', 'false'],
   'ops.logLevel': ['Debug', 'Information', 'Warning', 'Error'],
@@ -126,7 +135,7 @@ const tabs = [
   { key: 'scan', label: '扫描根与排除规则', groups: ['scan'] },
   { key: 'api', label: '外部 API 与凭据', groups: ['match', 'tmdb', 'anidb'] },
   { key: 'template', label: '模板、解析与整理策略', groups: ['template', 'strategy', 'parse'] },
-  { key: 'watch', label: '监控与队列参数', groups: ['watch', 'queue', 'exec'] },
+  { key: 'watch', label: '监控与队列参数', groups: ['watch', 'queue', 'exec', 'poster'] },
   { key: 'ops', label: '认证与系统参数', groups: ['auth', 'ops'] }
 ]
 // 文件名规则（parse.rules / parse.ignoreRules）已迁至「待办文件 → 候选对照 → 设置文件名规则」悬浮框，
@@ -160,7 +169,9 @@ const intRanges: Record<string, [number, number]> = {
   'match.autoThreshold': [0, 100], 'tmdb.timeoutMs': [1000, 300000],
   'tmdb.retryMax': [0, 10], 'tmdb.maxRequestsPerSecond': [1, 40],
   'anidb.maxPagesPer2s': [1, 100], 'watch.internalBufferSize': [4096, 65536],
-  'ops.backupRetention': [1, 365]
+  'ops.backupRetention': [1, 365],
+  'poster.intervalHours': [1, 168], 'poster.batchSize': [1, 1000],
+  'poster.maxFailures': [1, 100], 'poster.cooldownDays': [1, 365]
 }
 const fullWidthQuotes = /[\u201C\u201D\u2018\u2019\uFF02\uFF07]/
 // 返回错误说明，null 表示合规
@@ -244,7 +255,44 @@ async function importConfig() {
   }
   input.click()
 }
-onMounted(() => { load(); loadRestartInfo() })
+// 用户与角色 / 修改当前用户密码（原「审计记录」页板块，集中到系统设置）
+const users = ref<any[]>([])
+const usersPaging = usePaging(users)
+const roleDrafts = ref<Record<number, string>>({})
+const newUser = ref({ userName: '', password: '', role: 'R1', display: '' })
+const pwd = ref({ oldPassword: '', newPassword: '', confirm: '' })
+const savingPwd = ref(false)
+async function loadUsers() {
+  try {
+    users.value = await api.get('/api/roles')
+    roleDrafts.value = Object.fromEntries(users.value.map(u => [u.id, u.role]))
+  } catch (e) { store.error(e) }
+}
+async function createUser() {
+  try { await api.post('/api/users', newUser.value); store.notify('用户已创建'); await loadUsers() } catch (e) { store.error(e) }
+}
+async function saveRoles() {
+  try {
+    let n = 0
+    for (const u of users.value) {
+      if (roleDrafts.value[u.id] && roleDrafts.value[u.id] !== u.role) {
+        await api.put('/api/roles', { id: u.id, role: roleDrafts.value[u.id] }); n++
+      }
+    }
+    store.notify(n ? `已保存 ${n} 项角色变更` : '角色无变更'); await loadUsers()
+  } catch (e) { store.error(e) }
+}
+async function changePassword() {
+  if (!pwd.value.newPassword) { store.notify('请输入新密码'); return }
+  if (pwd.value.newPassword !== pwd.value.confirm) { store.notify('两次输入的新密码不一致'); return }
+  savingPwd.value = true
+  try {
+    await api.post('/api/auth/change-password', { oldPassword: pwd.value.oldPassword, newPassword: pwd.value.newPassword })
+    pwd.value = { oldPassword: '', newPassword: '', confirm: '' }
+    store.notify('密码已修改')
+  } catch (e) { store.error(e) } finally { savingPwd.value = false }
+}
+onMounted(() => { load(); loadRestartInfo(); loadUsers() })
 </script>
 <template>
   <div>
@@ -289,7 +337,7 @@ onMounted(() => { load(); loadRestartInfo() })
         </div>
       </div>
       <div class="small muted" style="margin-top:14px">
-        提示：扫描根使用 UNC 路径（如 \\server\share\media），服务端不接受映射盘符；网络监控缓冲区上限 64 KB；监控默认关闭，开启后对写入稳定的文件自动触发整理。
+        提示：扫描根使用 UNC 路径（如 \\server\share\media），服务端不接受映射盘符；网络监控缓冲区上限 64 KB；监控默认关闭，开启后对写入稳定的文件自动触发整理。封面自动补抓默认开启、每 24 小时扫描一次缺封面作品，参数改动即时热加载（无需重启）。
       </div>
     </div>
 
@@ -303,6 +351,33 @@ onMounted(() => { load(); loadRestartInfo() })
         <button class="btn danger" :disabled="restarting" @click="askRestart">{{ restarting ? '重启进行中…' : '重启服务' }}</button>
       </div>
       <div v-if="restartPhase && !restartDialog" class="banner" :class="restarting ? '' : 'error'" style="margin-top:10px;margin-bottom:0">{{ restartPhase }}</div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h3>用户与角色</h3>
+      <div class="toolbar">
+        <input v-model="newUser.userName" type="text" placeholder="用户名" />
+        <input v-model="newUser.password" type="password" placeholder="初始密码" />
+        <input v-model="newUser.display" type="text" placeholder="显示名" />
+        <select v-model="newUser.role"><option value="R1">R1 只读</option><option value="R2">R2 匹配员</option><option value="R3">R3 整理执行</option><option value="R4">R4 管理员</option></select>
+        <button class="btn primary" @click="createUser">创建用户</button>
+      </div>
+      <table><thead><tr><th>用户</th><th>显示名</th><th>角色</th></tr></thead><tbody>
+        <tr v-for="u in usersPaging.paged.value" :key="u.id"><td>{{ u.user_name }}</td><td>{{ u.display_name }}</td><td><select v-model="roleDrafts[u.id]"><option value="R1">R1</option><option value="R2">R2</option><option value="R3">R3</option><option value="R4">R4</option></select></td></tr>
+      </tbody></table>
+      <Pager :total="usersPaging.total.value" v-model:page="usersPaging.page.value" :page-size="30" />
+      <div class="toolbar" style="margin-top:10px"><button class="btn primary" @click="saveRoles">保存角色变更</button><span class="small muted">修改上表角色后点击保存生效。</span></div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h3>修改当前用户密码</h3>
+      <div class="toolbar">
+        <input v-model="pwd.oldPassword" type="password" placeholder="原密码" style="width:180px" />
+        <input v-model="pwd.newPassword" type="password" placeholder="新密码" style="width:180px" />
+        <input v-model="pwd.confirm" type="password" placeholder="确认新密码" style="width:180px" />
+        <button class="btn primary" :disabled="savingPwd" @click="changePassword">{{ savingPwd ? '保存中…' : '保存密码' }}</button>
+      </div>
+      <div class="small muted">修改当前登录账户（{{ store.user.user }}）的密码，需先输入原密码。</div>
     </div>
 
     <div v-if="restartDialog" class="modal-mask" @click.self="!restarting && (restartDialog = false)">

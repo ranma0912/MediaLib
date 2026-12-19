@@ -15,7 +15,7 @@ const routes = [
   { path: '/logs', name: 'logs', component: () => import('../views/Logs.vue'), meta: { title: 'P-12 日志与错误中心', permission: 'view' } },
   { path: '/maintenance', name: 'maintenance', component: () => import('../views/Maintenance.vue'), meta: { title: 'P-07/P-13 缓存与索引维护', permission: 'config' } },
   { path: '/settings', name: 'settings', component: () => import('../views/Settings.vue'), meta: { title: 'P-15～P-20 系统设置', permission: 'config' } },
-  { path: '/audit', name: 'audit', component: () => import('../views/Audit.vue'), meta: { title: 'P-19 审计', permission: 'audit' } },
+  { path: '/audit', name: 'audit', component: () => import('../views/Audit.vue'), meta: { title: 'P-19 审计记录', permission: 'audit' } },
   { path: '/about', name: 'about', component: () => import('../views/About.vue'), meta: { title: 'P-20 关于', permission: 'view' } }
 ]
 
