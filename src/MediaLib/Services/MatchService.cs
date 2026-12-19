@@ -86,23 +86,50 @@ public sealed class MatchService
     private int _cfgDays = 180;
     public void SetCacheDays(int days) => _cfgDays = days;
 
+    /// <summary>
+    /// 待确认列表：只返回自动处理判定为需人工的文件（NeedsReview）。
+    /// 扫描入库的 Pending 文件由后台自动处理，不直接进人工列表；兼容历史 Conflict 残留。
+    /// </summary>
     public async Task<object> PendingAsync(int page, int size)
     {
         var rows = await _db.QueryAsync(@"SELECT f.id,f.path,f.match_state,
-            (SELECT COUNT(*) FROM match_records m WHERE m.media_file_id=f.id AND m.state='Candidate') candidates
-            FROM media_files f WHERE f.match_state IN ('Pending','Conflict') OR EXISTS
+            (SELECT COUNT(*) FROM match_records m WHERE m.media_file_id=f.id AND m.state='Candidate') candidates,
+            (SELECT GROUP_CONCAT(DISTINCT w.title) FROM match_records m JOIN works w ON w.id=m.work_id
+             WHERE m.media_file_id=f.id AND m.state IN ('Candidate','Conflict')) hit_title
+            FROM media_files f WHERE f.match_state='NeedsReview' OR EXISTS
             (SELECT 1 FROM match_records m WHERE m.media_file_id=f.id AND m.state='Conflict')
             ORDER BY f.id LIMIT $p0 OFFSET $p1", size, (page - 1) * size);
         return rows;
     }
 
-    /// <summary>批量自动处理：对所有待办文件逐个检索媒体信息；本次检索候选恰好唯一的文件自动确认入库。report 为可选进度回调（percent, stage, processed, total）。</summary>
-    public async Task<object> AutoProcessAsync(string user, CancellationToken ct, Action<int, string, int, int> report = null)
+    /// <summary>
+    /// 批量自动处理：对待办文件逐个检索媒体信息；候选恰好唯一的文件自动确认入库，
+    /// 多候选/无候选/检索失败的文件置 NeedsReview 进入待确认列表供人工处理。
+    /// fileIds 非空时只处理指定文件（供扫描/监视器新增文件用），为空则处理全部 Pending（手动兜底重跑）。
+    /// report 为可选进度回调（percent, stage, processed, total）。
+    /// </summary>
+    public async Task<object> AutoProcessAsync(string user, CancellationToken ct, Action<int, string, int, int> report = null, IReadOnlyList<long> fileIds = null)
     {
-        var files = await _db.QueryAsync(@"SELECT id FROM media_files
-            WHERE match_state IN ('Pending','Conflict') OR EXISTS
-            (SELECT 1 FROM match_records m WHERE m.media_file_id=media_files.id AND m.state='Conflict')
-            ORDER BY id LIMIT 5000");
+        List<Dictionary<string, object>> files;
+        if (fileIds != null && fileIds.Count > 0)
+        {
+            var ids = fileIds.Distinct().ToArray();
+            files = new List<Dictionary<string, object>>();
+            for (var i = 0; i < ids.Length; i += 400)
+            {
+                var chunk = ids.Skip(i).Take(400).ToArray();
+                files.AddRange(await _db.QueryAsync(
+                    "SELECT id FROM media_files WHERE match_state='Pending' AND id IN (" + Db.Placeholders(chunk.Length) + ")",
+                    chunk.Select(x => (object)x).ToArray()));
+            }
+        }
+        else
+        {
+            files = await _db.QueryAsync(@"SELECT id FROM media_files
+                WHERE match_state IN ('Pending','NeedsReview') OR EXISTS
+                (SELECT 1 FROM match_records m WHERE m.media_file_id=media_files.id AND m.state='Conflict')
+                ORDER BY id LIMIT 5000");
+        }
         var details = new List<object>();
         // 本轮自动确认成功的 fileId + 作品类型：供 AutoMatchQueue 按类型分组选命名模板并批量自动整理落盘。
         var confirmed = new List<object>();
@@ -134,12 +161,14 @@ public sealed class MatchService
                     else
                     {
                         needManual++;
+                        await MarkNeedReviewAsync(fileId);
                         details.Add(new { fileId, result = "noRecord", candidateCount = 1 });
                     }
                 }
                 else
                 {
                     needManual++;
+                    await MarkNeedReviewAsync(fileId);
                     details.Add(new { fileId, result = candidates.Count == 0 ? "noCandidate" : "multipleCandidates", candidateCount = candidates.Count });
                 }
             }
@@ -147,6 +176,7 @@ public sealed class MatchService
             catch (Exception ex)
             {
                 failed++;
+                await MarkNeedReviewAsync(fileId);
                 details.Add(new { fileId, result = "failed", error = ex.Message });
             }
             processed++;
@@ -164,6 +194,12 @@ public sealed class MatchService
             details
         };
     }
+
+    /// <summary>把自动处理未能确认的文件标记为需人工复核，进入待确认列表。仅作用于仍处 Pending 节点的文件。</summary>
+    private async Task MarkNeedReviewAsync(long fileId)
+        => await _db.ExecuteAsync(
+            "UPDATE media_files SET match_state='NeedsReview',updated_at=$p0 WHERE id=$p1 AND match_state='Pending'",
+            Db.NowText(), fileId);
 
     public async Task<object> ConfirmAsync(long recordId, Dictionary<string, string> edits, string user)
     {
@@ -211,7 +247,7 @@ public sealed class MatchService
             foreach (var id in distinct)
             {
                 var n = await _db.ExecuteCoreAsync(conn, tx,
-                    "UPDATE media_files SET match_state='Skipped',flow_stage='Skipped',updated_at=$p0 WHERE id=$p1 AND flow_stage='Pending' AND match_state IN ('Pending','Conflict')", now, id);
+                    "UPDATE media_files SET match_state='Skipped',flow_stage='Skipped',updated_at=$p0 WHERE id=$p1 AND flow_stage='Pending' AND match_state IN ('Pending','Conflict','NeedsReview')", now, id);
                 if (n <= 0) continue;
                 // 清除该文件的候选记录，避免后续检索残留；作品档案不改动
                 await _db.ExecuteCoreAsync(conn, tx,

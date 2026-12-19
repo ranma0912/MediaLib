@@ -98,7 +98,7 @@ public sealed class MaintenanceService : BackgroundService
         uptimeSeconds = (long)(DateTime.UtcNow - System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime()).TotalSeconds,
         files = await _db.CountAsync("SELECT COUNT(*) FROM media_files"),
         ftsRows = await _db.CountAsync("SELECT COUNT(*) FROM fts_media"),
-        pendingMatches = await _db.CountAsync("SELECT COUNT(*) FROM media_files WHERE match_state IN ('Pending','Conflict')"),
+        pendingMatches = await _db.CountAsync("SELECT COUNT(*) FROM media_files WHERE match_state='NeedsReview'"),
         activeTasks = await _db.CountAsync("SELECT COUNT(*) FROM tasks WHERE state IN ('Queued','Running')"),
         pendingEvents = await _db.CountAsync("SELECT COUNT(*) FROM watch_events WHERE stable_state IN ('WaitingStable','Stable')"),
         configVersion = await _db.ScalarAsync("SELECT version FROM config_version WHERE id=1"),

@@ -10,7 +10,9 @@ const route = useRoute()
 const PAGE_SIZE = 30
 const REFRESH_MS = 60 * 1000
 
-/* 统一日志：任务日志 + 后端运行日志合并，按时间倒序，服务端分页与筛选 */
+/* 日志中心：任务日志与后端运行日志分两个 tab 展示，分别查询统一端点的 source 过滤结果 */
+type Tab = 'task' | 'runtime'
+const tab = ref<Tab>('task')
 const logs = ref<any[]>([])
 const total = ref(0), page = ref(1)
 const level = ref(''), category = ref(''), keyword = ref('')
@@ -21,7 +23,7 @@ const expanded = ref('')
 const details = ref<Record<string, any>>({})
 let timer: number | undefined
 let searchTimer: number | undefined
-// 仪表板跳转带来的定位 id；请求一次后清空，避免后续翻页反复定位
+// 仪表板跳转带来的定位 id（task:<id> / runtime:<file>:<line>），首次加载后清空
 const focusId = ref(typeof route.query.focus === 'string' ? route.query.focus : '')
 
 const LEVELS = [
@@ -33,7 +35,7 @@ const CATEGORY_HINTS = ['E-CONFLICT', 'E-REVERT', 'E-PATH', 'E-FILE', 'E-STAGE',
 
 function queryString() {
   const p = new URLSearchParams({
-    page: String(page.value), size: String(PAGE_SIZE),
+    source: tab.value, page: String(page.value), size: String(PAGE_SIZE),
     level: level.value, category: category.value.trim(), q: keyword.value.trim(),
     from: dateFrom.value, to: dateTo.value
   })
@@ -84,27 +86,39 @@ function levelClass(l: string) {
   if (l === 'Warning') return 'warn'
   return 'ok'
 }
-function sourceClass(s: string) { return s === '任务日志' ? 'task' : 'runtime' }
 
+function switchTab(t: Tab) {
+  if (tab.value === t) return
+  tab.value = t
+  // 切换 tab 时重置筛选与分页，避免上一 tab 的条件误用到另一类日志
+  resetFilters(false)
+  load()
+}
 function restartTimer() {
   if (timer !== undefined) { window.clearInterval(timer); timer = undefined }
   if (autoRefresh.value) timer = window.setInterval(load, REFRESH_MS)
 }
 async function exportLogs() {
   try {
-    const r = await api.get<any>('/api/logs/unified?page=1&size=100000')
+    const r = await api.get<any>(`/api/logs/unified?page=1&size=100000&source=${tab.value}`)
     const blob = new Blob([JSON.stringify(r.items || [], null, 2)], { type: 'application/json' })
     const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob); a.download = 'unified-logs.json'; a.click()
+    a.href = URL.createObjectURL(blob); a.download = `${tab.value === 'task' ? 'task' : 'runtime'}-logs.json`; a.click()
   } catch (e) { store.error(e) }
 }
-function resetFilters() {
+function resetFilters(doLoad = true) {
   level.value = ''; category.value = ''; keyword.value = ''; dateFrom.value = ''; dateTo.value = ''
   expanded.value = ''
+  if (!doLoad) return
   if (page.value === 1) load()
   else page.value = 1
 }
-onMounted(() => { load(); restartTimer() })
+onMounted(() => {
+  // 仪表板跳转：按 focus id 前缀切到对应 tab，再加载定位
+  if (focusId.value.startsWith('runtime:')) tab.value = 'runtime'
+  else if (focusId.value.startsWith('task:')) tab.value = 'task'
+  load(); restartTimer()
+})
 onUnmounted(() => {
   if (timer !== undefined) { window.clearInterval(timer); timer = undefined }
   if (searchTimer !== undefined) { window.clearTimeout(searchTimer); searchTimer = undefined }
@@ -112,7 +126,11 @@ onUnmounted(() => {
 </script>
 <template>
   <div>
-    <h2 style="margin-top:0">日志中心 <span class="small muted">P-12 / FR-12 · 统一时序视图</span></h2>
+    <h2 style="margin-top:0">日志中心 <span class="small muted">P-12 / FR-12</span></h2>
+    <div class="tabs">
+      <div class="tab" :class="{ active: tab === 'task' }" @click="switchTab('task')">任务日志</div>
+      <div class="tab" :class="{ active: tab === 'runtime' }" @click="switchTab('runtime')">后端运行日志</div>
+    </div>
     <div class="card">
       <div class="toolbar" style="align-items:flex-end">
         <label class="small muted">起始日期<input type="date" v-model="dateFrom" @change="onFilter" /></label>
@@ -124,19 +142,19 @@ onUnmounted(() => {
         <label class="small muted">分类（模糊）<input type="text" v-model="category" @input="onFilter" list="category-hints" placeholder="如 E-CONFLICT / MediaLib" style="min-width:150px" /></label>
         <datalist id="category-hints"><option v-for="c in CATEGORY_HINTS" :key="c" :value="c" /></datalist>
         <label class="small muted">错误信息概要<input type="text" v-model="keyword" @input="onFilter" placeholder="搜索消息内容" style="min-width:180px" /></label>
-        <button class="btn" @click="resetFilters">重置</button>
+        <button class="btn" @click="resetFilters()">重置</button>
         <button class="btn" @click="load">刷新</button>
         <button class="btn" @click="exportLogs">导出</button>
         <label class="small muted" style="display:flex;align-items:center;gap:5px"><input type="checkbox" v-model="autoRefresh" @change="restartTimer" /> 自动刷新（60 秒）</label>
       </div>
-      <div class="small muted" style="margin-bottom:8px">按发生时间倒序，共 {{ total }} 条，每页 {{ PAGE_SIZE }} 条。点击条目展开完整详情。</div>
-      <div v-if="!logs.length" class="empty">暂无日志记录。</div>
+      <div class="small muted" style="margin-bottom:8px">{{ tab === 'task' ? '任务日志（数据库记录）' : '后端运行日志（按日分割的文本日志）' }}，按时间倒序，共 {{ total }} 条，每页 {{ PAGE_SIZE }} 条。点击条目展开完整详情。</div>
+      <div v-if="!logs.length" class="empty">{{ tab === 'task' ? '暂无任务日志记录。' : '暂无运行日志记录。' }}</div>
       <table v-else><thead><tr><th>发生时间</th><th>级别</th><th>任务</th><th>分类</th><th>错误信息概要</th></tr></thead><tbody>
         <template v-for="l in logs" :key="rowKey(l)">
           <tr :class="{ focused: l.focused }" style="cursor:pointer" @click="toggleDetail(l)">
             <td class="small">{{ l.time }}</td>
             <td><span class="tag" :class="levelClass(l.level)">{{ l.level }}</span></td>
-            <td class="small"><span class="tag" :class="sourceClass(l.source)">{{ l.source }}</span> {{ l.task || '—' }}</td>
+            <td class="small">{{ l.task || '—' }}</td>
             <td class="small">{{ l.category || '—' }}</td>
             <td class="small">{{ l.summary }}</td>
           </tr>

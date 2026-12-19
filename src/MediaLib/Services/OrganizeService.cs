@@ -150,7 +150,7 @@ public sealed class OrganizeService
         var now = Db.NowText();
         // 节点守卫：仅仍处 Confirmed 的文件才退回
         var n = await _db.ExecuteAsync(
-            "UPDATE media_files SET flow_stage='Pending',match_state='Pending',updated_at=$p0 WHERE id=$p1 AND flow_stage='Confirmed'",
+            "UPDATE media_files SET flow_stage='Pending',match_state='NeedsReview',updated_at=$p0 WHERE id=$p1 AND flow_stage='Confirmed'",
             now, fileId);
         if (n <= 0) return false;
         // 清除已选匹配记录，使文件回到待确认可重新检索（作品档案 work 本身保留，供档案页追溯）

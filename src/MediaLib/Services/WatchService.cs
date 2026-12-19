@@ -13,16 +13,15 @@ public sealed class WatchService : BackgroundService
     private readonly ConfigService _cfg;
     private readonly TaskQueue _queue;
     private readonly ScanService _scan;
-    private readonly MatchService _matches;
-    private readonly OrganizeService _organize;
     private readonly SuppressRegistry _suppress;
+    private readonly AutoMatchQueue _auto;
     private readonly ConcurrentDictionary<string, FileSystemWatcher> _watchers = new();
     private readonly ConcurrentDictionary<string, object> _health = new();
     private readonly Channel<WatchRawEvent> _events = Channel.CreateUnbounded<WatchRawEvent>();
 
     public WatchService(Db db, ConfigService cfg, TaskQueue queue, ScanService scan,
-        MatchService matches, OrganizeService organize, SuppressRegistry suppress)
-    { _db = db; _cfg = cfg; _queue = queue; _scan = scan; _matches = matches; _organize = organize; _suppress = suppress; }
+        SuppressRegistry suppress, AutoMatchQueue auto)
+    { _db = db; _cfg = cfg; _queue = queue; _scan = scan; _suppress = suppress; _auto = auto; }
 
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
@@ -156,40 +155,27 @@ public sealed class WatchService : BackgroundService
 
     private async Task SubmitPipelineAsync(long eventId, string path, CancellationToken ct)
     {
+        // 登记后统一入队自动匹配：唯一候选自动确认并整理，多候选/无候选/检索失败置 NeedsReview
+        // 进待确认列表供人工处理。与主动扫描走完全相同的判定逻辑，不再在监视器内单独做阈值确认。
         var id = await _queue.EnqueueAsync("WatchPipeline", async (ctx, c2) =>
         {
             await _scan.RegisterSingleAsync(path, _cfg.Current.Bool("scan.hashEnabled", false));
-            ctx.Report(20, "增量登记完成");
+            ctx.Report(30, "增量登记完成");
             var row = await _db.FirstAsync("SELECT id,match_state FROM media_files WHERE path_norm=$p0", PathUtil.NormKey(path));
-            if (row == null) return;
+            if (row == null)
+            {
+                await _db.ExecuteAsync("UPDATE watch_events SET result='登记失败' WHERE id=$p0", eventId);
+                return;
+            }
             var ms = (string)row["match_state"];
-            // 已确认或人工跳过的文件不再自动入库
-            if (ms != "Confirmed" && ms != "Skipped")
+            if (ms == "Confirmed" || ms == "Skipped")
             {
-                // 复用手动流水线同一套匹配逻辑（优先命中本地缓存）
-                await _matches.SearchForFileAsync(Convert.ToInt64(row["id"]), null, c2);
-                if (_cfg.Current.Int("match.autoThreshold", 85) >= 80)
-                {
-                    var rec = await _db.FirstAsync("SELECT id FROM match_records WHERE media_file_id=$p0 AND state='Candidate' ORDER BY confidence DESC LIMIT 1", row["id"]);
-                    if (rec != null) await _matches.ConfirmAsync(Convert.ToInt64(rec["id"]), null, "watch");
-                }
-            }
-            ctx.Report(50, "匹配完成");
-            // 自动整理模式：文件必须处于已确认节点才可直接整理；待人工确认模式留给匹配页人工处理。
-            if (_cfg.Current.AutoConfirmMode == "Pending")
-            {
-                await _db.ExecuteAsync("UPDATE watch_events SET result='待人工确认' WHERE id=$p0", eventId);
+                await _db.ExecuteAsync("UPDATE watch_events SET result='已确认/已跳过，跳过自动处理' WHERE id=$p0", eventId);
                 return;
             }
-            var stage = await _db.FirstAsync("SELECT flow_stage FROM media_files WHERE id=$p0", row["id"]);
-            if (stage == null || (string)stage["flow_stage"] != "Confirmed")
-            {
-                await _db.ExecuteAsync("UPDATE watch_events SET result='未确认匹配，跳过自动整理' WHERE id=$p0", eventId);
-                return;
-            }
-            var org = await _organize.OrganizeDirectAsync(new List<long> { Convert.ToInt64(row["id"]) }, null, "watchEvent:" + eventId, "watch", ctx, c2);
-            await _db.ExecuteAsync("UPDATE watch_events SET result=$p0 WHERE id=$p1",
-                org.Organized > 0 ? "已自动整理" : $"整理未完成（冲突 {org.PlanConflicts} · 失败 {org.OrganizeFailed}）", eventId);
+            var (taskId, _) = await _auto.EnqueueAsync("watch", new[] { Convert.ToInt64(row["id"]) });
+            ctx.Report(100, "已入队自动匹配");
+            await _db.ExecuteAsync("UPDATE watch_events SET result=$p0 WHERE id=$p1", "auto:" + taskId, eventId);
         }, "watch", path);
         await _db.ExecuteAsync("UPDATE watch_events SET result=$p0 WHERE id=$p1", "pipeline:" + id, eventId);
     }

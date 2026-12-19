@@ -71,9 +71,11 @@ tr:hover td { background: #fbfcfe; }
 /* 表格内操作按钮：独立样式，避免复用 .toolbar 的 display:flex / margin-bottom 破坏 td 行高 */
 .row-actions { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
 .row-actions .btn { padding: 3px 8px; font-size: 11px; line-height: 1.4; }
-input[type=text], input[type=password], input[type=number], select, textarea {
+input[type=text], input[type=password], input[type=number], input[type=date], select, textarea {
   border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: #fff; min-width: 120px;
 }
+/* 日期控件与其他输入框同款样式；宽度保证 yyyy-mm-dd 与日历图标完整显示 */
+input[type=date] { min-width: 148px; }
 input.grow { flex: 1; }
 /* 组合框：当前值 + 可用备选项 */
 .combo { position: relative; display: flex; align-items: center; }

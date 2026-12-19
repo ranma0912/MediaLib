@@ -1,0 +1,40 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.33（待确认取数优化、列表搜索与日志分栏版）
+发布日期    : 2026-12-19
+交付包      : MediaLib-发布包-V1.0.33.zip / MediaLib-源码包-V1.0.33.zip
+对应说明    : docs/release-notes/V1.0.33.txt
+
+一、新增
+- 待确认列表与待整理列表新增搜索框：按文件名（路径）或作品名实时过滤，大小写不敏感；分页基于过滤后的结果，空结果显示对应提示。待确认列表新增「作品名」列，展示候选/冲突命中的作品名（多条以逗号拼接），便于按作品快速定位。
+- 扫描完成后自动触发自动匹配：全量/增量扫描结束时，仅对本次新增或变更的文件入队自动匹配（唯一候选自动确认并立即整理，多候选/无候选/检索失败置 NeedsReview 进入待确认列表）；不再把扫描入库文件直接放进人工待确认列表。手动「自动检索并恢复」按钮保留为全量兜底，可随时重跑所有待办文件。增量批次与全量兜底按 payload 独立去重，互不吞并。
+- 监视器（WatchService）新登记文件纳入统一自动匹配流水线：登记后直接入队 AutoMatchQueue，与主动扫描走完全相同的判定逻辑；不再在监视器内单独做阈值确认与自动整理，消除两条链路行为不一致。
+- 统一日志新增来源过滤（GET /api/logs/unified 的 source=task/runtime）：日志中心恢复「任务日志」「后端运行日志」两个分离 tab，各自独立筛选/分页/导出/详情，复用统一端点的其余查询能力；仪表板跳转按 id 前缀（task:/runtime:）自动切到对应 tab 并定位高亮。
+- 任务日志详情的 file 字段改为显示文件名：纯数字文件 id 批量查表还原为文件名，完整路径保留在 file_path 字段；查不到记录显示「文件 #N（记录已不存在）」，不再直接展示数字 id。
+
+二、修复
+- 修复待确认列表取数口径：原实现把扫描入库的 Pending/Conflict 文件直接当作待人工处理，与后台自动处理混在一起。现引入 match_state='NeedsReview' 作为人工待确认的独立状态——扫描入库的 Pending 文件由后台自动处理消费，只有自动处理判定为多候选/无候选/检索失败的文件才置 NeedsReview 进入待确认列表。
+- 修复整理冲突/失败退回与手动回退的文件无法正确回到待确认列表的问题：OrganizeService 退回与整理异常改判 NeedsReview，SkipFilesAsync 同步放行 NeedsReview，MaintenanceService 待确认统计口径同步改为 NeedsReview。
+- 修复日志中心与审计记录页日期控件外观与其他输入框不一致的问题：input[type=date] 纳入统一控件样式，最小宽度 148px 保证日期与日历图标完整显示。
+
+三、变更
+- match_state 新增 NeedsReview 值（待确认列表以此为准，兼容历史 Conflict 残留）；不改变数据库 schema，无需迁移。存量数据库无需手工处理。
+- AutoMatchQueue 支持按 fileId 列表增量处理（payload 存逗号分隔 id，按 payload 去重），RunOneAsync 解析后传给 AutoProcessAsync；空 payload 仍为全量兜底。
+- MatchService.PendingAsync 只取 NeedsReview（兼容 Conflict 残留），并增 hit_title 聚合列；AutoProcessAsync 增加可选 fileIds 范围，仅处理指定文件，手动兜底可处理 Pending/NeedsReview/Conflict。
+- 日志中心恢复两个 tab 后，列表不再显示来源列（改由 tab 区分），导出文件名按 tab 区分（task-logs.json / runtime-logs.json）；其余筛选、排序、详情、60 秒自动刷新保持不变。
+- GET /api/logs/unified 新增可选 source 参数；旧 /api/logs 与 /api/logs/runtime 保留兼容。
+- 本次不涉及数据库 schema、认证/权限模型、配置项 key 与 6 个部署脚本；端口仍为 http://0.0.0.0:5080。
+
+四、升级注意事项
+- 本次含前后端变化，更新后若浏览器仍显示旧界面（待确认列表无搜索框、日志中心仍是单一视图），请关闭标签页重新打开以加载新 JS chunk。
+- 升级前先彻底停止旧服务/进程（确认无 MediaLib.exe、Windows 服务已停止），再解压覆盖；否则 Windows 文件锁定会导致主 DLL 未替换。解压后核对 VERSION.txt 一致，app_data（数据库/密钥/日志/凭据）不得删除。
+- 生产环境禁止单独替换 DLL 热修复，须整包升级；部署方式与依赖不变（.NET 10 ASP.NET Core Runtime 主服务 + .NET 10 Windows Desktop Runtime 托盘）。
+- match_state 新增 NeedsReview 值，无数据库 schema 变更、无需迁移。升级后存量处于 Pending 且尚未自动处理的文件不会出现在待确认列表，可在待办文件页手动点「自动检索并恢复」重跑全部待办；历史 Conflict 状态文件仍兼容显示在待确认列表。
+- 行为变化：扫描入库与监视器登记的新文件现在会自动跑一遍检索与确认（唯一候选直接确认并整理落盘），多候选/无候选/检索失败才进入待确认列表。请确认目标根、命名模板与策略配置正确后再用；不希望自动整理落盘的场景请先调整 match.autoThreshold / 自动确认模式配置。
+- 待确认列表现按 AUTO 处理结果收敛，仅展示需人工判定的文件；若期望扫描后立刻看到全部新文件，请到「文件清单」页查看（该页不受本次取数调整影响）。
+
+五、验证记录
+- 前端 npm run build 通过，新入口 chunk index-BFyQJPsY.js，旧 chunk 已清除；dist 共 22 个源文件。
+- 后端 dotnet build -c Release 0 警告 0 错误（禁用 SourceLink/SCM 查询规避本地 SHA-256 仓库哈希校验）。
+- wwwroot 从干净 dist 全量重建四处（源码/bin/publish/发布暂存/源码包），逐文件生成 .br/.gz 并校验 gz 解压一致、index.html 引用均存在（22→66 文件）。
+- 生产 5080 全程未升级、未触碰；验证在源码与隔离临时项目中完成，构建产物在打包前已从干净 dist 重建。
