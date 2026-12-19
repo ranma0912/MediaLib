@@ -42,7 +42,10 @@ public sealed class PlanService
         targetRoot = PathUtil.Normalize(targetRoot);
         var tpl = templateKey == "movie" ? cfg.Str("template.movie") : cfg.Str("template.series");
         var defaultStrategy = string.IsNullOrWhiteSpace(strategy) ? cfg.DefaultStrategy : strategy;
+        var conflictPolicy = cfg.Str("strategy.conflictPolicy", "Skip");
+        // 本批次已规划目标：Overwrite 允许多个文件收敛到同一目标；Rename 逐个改名；Skip 视同已占。
         var seenTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var plannedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var id in fileIds.Distinct())
         {
@@ -94,8 +97,34 @@ public sealed class PlanService
             {
                 if (!PathUtil.IsStrictChild(targetRoot, dst)) throw new AppException("E-PATH", "目标路径不在目标根目录内");
                 if (PathUtil.HasReparsePoint(dst)) throw new AppException("E-PATH", "目标路径上存在重解析点");
-                if (!seenTargets.Add(PathUtil.NormKey(dst))) throw new AppException("E-CONFLICT", "本批次目标路径重复");
-                if (File.Exists(dst)) throw new AppException("E-CONFLICT", "目标文件已存在");
+
+                // 冲突消解：磁盘已存在 或 本批次已规划同一目标，均按 strategy.conflictPolicy 处理。
+                // Skip：目标视为已整理，不落盘、源文件保留；Overwrite：允许收敛，执行期覆盖/重建；
+                // Rename：自动改名 name_N.ext 后落盘。
+                var key = PathUtil.NormKey(dst);
+                var targetTaken = File.Exists(dst) || seenTargets.Contains(key);
+                if (targetTaken)
+                {
+                    if (conflictPolicy == "Rename")
+                    {
+                        var renamed = FileSystemOps.NextAvailableName(dst, seenTargets.Concat(plannedTargets));
+                        if (!PathUtil.IsStrictChild(targetRoot, renamed)) throw new AppException("E-PATH", "自动改名后目标不在目标根目录内");
+                        if (PathUtil.HasReparsePoint(renamed)) throw new AppException("E-PATH", "自动改名后目标路径上存在重解析点");
+                        draft.RenamedFrom = dst;
+                        draft.TargetPath = renamed;
+                        dst = renamed;
+                        draft.Validation.Add($"目标已存在，按 Rename 策略自动改名为 {Path.GetFileName(dst)}");
+                    }
+                    else if (conflictPolicy == "Overwrite")
+                        draft.Validation.Add("目标已存在，按 Overwrite 策略覆盖/重建目标");
+                    else
+                    {
+                        draft.SkipAsOrganized = true;
+                        draft.Validation.Add("目标已存在，按 Skip 策略视为已整理（源文件保留）");
+                    }
+                }
+                seenTargets.Add(PathUtil.NormKey(dst));
+                plannedTargets.Add(PathUtil.NormKey(draft.TargetPath));
 
                 var sameVolume = PathUtil.VolumeId(src).Equals(PathUtil.VolumeId(dst), StringComparison.OrdinalIgnoreCase);
                 var dstFs = PathUtil.VolumeFs(dst);
@@ -221,4 +250,8 @@ public sealed class PlanDraft
     public bool Conflict { get; set; }
     public string ErrorClass { get; set; } = "";
     public List<string> Validation { get; set; } = new();
+    /// <summary>冲突策略=Skip 且目标已存在：不执行物理落盘，但视为已整理（源文件保留）。</summary>
+    public bool SkipAsOrganized { get; set; }
+    /// <summary>冲突策略=Rename 时经自动改名后的最终落盘路径（TargetPath 同步更新为此值）。</summary>
+    public string RenamedFrom { get; set; } = "";
 }

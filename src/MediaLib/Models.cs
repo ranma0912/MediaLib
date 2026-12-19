@@ -74,10 +74,12 @@ public interface ITaskContext
 
 public sealed record ProgressMessage(string TaskId, string Type, int Percent, string Stage, int Processed, int Total, string State);
 
-/// <summary>自动整理编排的结果：仅物理落盘成功的记录计入 OrganizedFiles。</summary>
+/// <summary>自动整理编排的结果：物理落盘成功与按 Skip 策略视为已整理的记录均计入 OrganizedFiles。</summary>
 public sealed class AutoOrganizeReport
 {
     public int Organized { get; set; }
+    /// <summary>其中因目标已存在、按 Skip 冲突策略未物理落盘但视为已整理的数量（Organized 的子集）。</summary>
+    public int SkippedAsOrganized { get; set; }
     public int OrganizeFailed { get; set; }
     public int PlanConflicts { get; set; }
     public List<object> OrganizedFiles { get; set; } = new();

@@ -44,23 +44,28 @@ public sealed class ReorganizeService
             }
             try
             {
-                // 执行前复查目标占用：外部占用则跳过，绝不覆盖
-                if (File.Exists(item.After))
-                    throw new AppException("E-CONFLICT", "目标在执行前被外部占用，已跳过");
-                switch (item.OpType)
+                // 执行前复查目标占用：按冲突策略决定跳过/覆盖/改名（规划后可能被外部写入）
+                var conflictPolicy = _cfg.Current.Str("strategy.conflictPolicy", "Skip");
+                var decision = FileSystemOps.Decide(item.After, conflictPolicy);
+                var finalTarget = decision.Target;
+                if (!decision.Skip)
                 {
-                    case "Copy": FileSystemOps.Copy(item.Before, item.After); break;
-                    case "HardLink": FileSystemOps.CreateHardLink(item.Before, item.After); break;
-                    default: FileSystemOps.Move(item.Before, item.After); break;
+                    switch (item.OpType)
+                    {
+                        case "Copy": FileSystemOps.Copy(item.Before, finalTarget, decision.Overwrite); break;
+                        case "HardLink": FileSystemOps.CreateHardLink(item.Before, finalTarget, decision.Overwrite); break;
+                        default: FileSystemOps.Move(item.Before, finalTarget, decision.Overwrite); break;
+                    }
                 }
                 // 文件清单只反映源目录扫描结果：源文件字段（path/path_norm/size/ext/container）始终保留，
                 // 整理仅以 organize_state 标记状态；目标路径记录在批次快照中供检索与历史路径恢复使用。
-                // 节点推进：Confirmed → Organized（与物理整理成功同事务语义）
+                // 节点推进：Confirmed → Organized（与物理落盘成功同事务语义；Skip 视为已整理同样推进）
                 await _db.ExecuteAsync("UPDATE media_files SET organize_state='Organized',flow_stage='Organized',updated_at=$p0 WHERE id=$p1",
                     Db.NowText(), item.MediaFileId);
                 await _catalog.RefreshFtsAsync(new[] { item.MediaFileId });
                 ok++;
-                results.Add(new { item.PlanId, item.MediaFileId, status = "Success", before = item.Before, after = item.After, opType = item.OpType });
+                if (decision.Skip) skip++;
+                results.Add(new { item.PlanId, item.MediaFileId, status = "Success", before = item.Before, after = finalTarget, opType = decision.Skip ? "Skip" : item.OpType, skippedAsOrganized = decision.Skip });
             }
             catch (Exception ex)
             {
