@@ -2,6 +2,22 @@
   "version": 4,
   "targets": {
     "net10.0": {
+      "Fluid.Core/3.0.1": {
+        "type": "package",
+        "dependencies": {
+          "Parlot": "2.5.1"
+        },
+        "compile": {
+          "lib/net10.0/Fluid.dll": {
+            "related": ".pdb;.xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/Fluid.dll": {
+            "related": ".pdb;.xml"
+          }
+        }
+      },
       "Microsoft.Data.Sqlite/10.0.0": {
         "type": "package",
         "dependencies": {
@@ -49,6 +65,22 @@
         },
         "build": {
           "buildTransitive/net8.0/_._": {}
+        }
+      },
+      "Parlot/2.5.1": {
+        "type": "package",
+        "compile": {
+          "lib/net10.0/Parlot.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/Parlot.dll": {
+            "related": ".xml"
+          }
+        },
+        "build": {
+          "buildTransitive/Parlot.props": {}
         }
       },
       "SQLitePCLRaw.bundle_e_sqlite3/2.1.11": {
@@ -216,6 +248,31 @@
     }
   },
   "libraries": {
+    "Fluid.Core/3.0.1": {
+      "sha512": "x5knMz0M5stAbae8GEeXnxgBvj48Eza4J1VPo3jCKI5hohcYokuNY4vUXCAu7cK/W8RA5GPIe5aLew8b+6CmrQ==",
+      "type": "package",
+      "path": "fluid.core/3.0.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "README.md",
+        "fluid.core.3.0.1.nupkg.sha512",
+        "fluid.core.nuspec",
+        "lib/net10.0/Fluid.dll",
+        "lib/net10.0/Fluid.pdb",
+        "lib/net10.0/Fluid.xml",
+        "lib/net11.0/Fluid.dll",
+        "lib/net11.0/Fluid.pdb",
+        "lib/net11.0/Fluid.xml",
+        "lib/net8.0/Fluid.dll",
+        "lib/net8.0/Fluid.pdb",
+        "lib/net8.0/Fluid.xml",
+        "lib/netstandard2.0/Fluid.dll",
+        "lib/netstandard2.0/Fluid.pdb",
+        "lib/netstandard2.0/Fluid.xml",
+        "logo_64x64.png"
+      ]
+    },
     "Microsoft.Data.Sqlite/10.0.0": {
       "sha512": "I/azQ5WjwoLvSlTyDydkhARPSjYJN8jkXRjR5D92OeyTLbTrQ1K93rgf6XU+HYWHZA6lBI9SUOfl69OqEHb4ow==",
       "type": "package",
@@ -276,6 +333,26 @@
         "microsoft.extensions.hosting.windowsservices.10.0.0.nupkg.sha512",
         "microsoft.extensions.hosting.windowsservices.nuspec",
         "useSharedDesignerContext.txt"
+      ]
+    },
+    "Parlot/2.5.1": {
+      "sha512": "85yu455mmWgH6p/5LZhKDFqCC41+1fACeS3r2ruTO1AmsjrxEnZ9A9ly6NBlX8eRONQSGyjCB3XlWSD1mbYgRw==",
+      "type": "package",
+      "path": "parlot/2.5.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "buildTransitive/Parlot.props",
+        "lib/net10.0/Parlot.dll",
+        "lib/net10.0/Parlot.xml",
+        "lib/net472/Parlot.dll",
+        "lib/net472/Parlot.xml",
+        "lib/net8.0/Parlot.dll",
+        "lib/net8.0/Parlot.xml",
+        "lib/netstandard2.0/Parlot.dll",
+        "lib/netstandard2.0/Parlot.xml",
+        "parlot.2.5.1.nupkg.sha512",
+        "parlot.nuspec"
       ]
     },
     "SQLitePCLRaw.bundle_e_sqlite3/2.1.11": {
@@ -410,6 +487,7 @@
   },
   "projectFileDependencyGroups": {
     "net10.0": [
+      "Fluid.Core >= 3.0.1",
       "Microsoft.Data.Sqlite >= 10.0.0",
       "Microsoft.Extensions.Hosting.WindowsServices >= 10.0.0"
     ]
@@ -459,6 +537,10 @@
         "framework": "net10.0",
         "targetAlias": "net10.0",
         "dependencies": {
+          "Fluid.Core": {
+            "target": "Package",
+            "version": "[3.0.1, )"
+          },
           "Microsoft.Data.Sqlite": {
             "target": "Package",
             "version": "[10.0.0, )"

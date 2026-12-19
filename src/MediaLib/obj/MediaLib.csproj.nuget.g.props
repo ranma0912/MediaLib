@@ -12,4 +12,7 @@
   <ItemGroup Condition=" '$(ExcludeRestorePackageImports)' != 'true' ">
     <SourceRoot Include="C:\Users\ranma\.nuget\packages\" />
   </ItemGroup>
+  <ImportGroup Condition=" '$(ExcludeRestorePackageImports)' != 'true' ">
+    <Import Project="$(NuGetPackageRoot)parlot\2.5.1\buildTransitive\Parlot.props" Condition="Exists('$(NuGetPackageRoot)parlot\2.5.1\buildTransitive\Parlot.props')" />
+  </ImportGroup>
 </Project>

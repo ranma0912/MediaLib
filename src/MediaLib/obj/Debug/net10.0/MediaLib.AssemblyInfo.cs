@@ -14,7 +14,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("MediaLib")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+c1df7bea1eb8365e1a8e18311ffa279204bf008e2f3e355f536aca0f63868241")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
 [assembly: System.Reflection.AssemblyProductAttribute("MediaLib")]
 [assembly: System.Reflection.AssemblyTitleAttribute("MediaLib")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

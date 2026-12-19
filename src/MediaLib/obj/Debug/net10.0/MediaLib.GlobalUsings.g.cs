@@ -18,3 +18,4 @@ global using System.Net.Http.Json;
 global using System.Threading;
 global using System.Threading.Channels;
 global using System.Threading.Tasks;
+global using static Parlot.Fluent.Parsers;

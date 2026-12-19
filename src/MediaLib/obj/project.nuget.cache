@@ -1,12 +1,14 @@
 {
   "version": 2,
-  "dgSpecHash": "a99lp7qmQLc=",
+  "dgSpecHash": "x1yK2+I50Ww=",
   "success": true,
   "projectFilePath": "C:\\Users\\ranma\\WorkBuddy\\spaces\\2026_12_12_15-19-05\\MediaLib\\src\\MediaLib\\MediaLib.csproj",
   "expectedPackageFiles": [
+    "C:\\Users\\ranma\\.nuget\\packages\\fluid.core\\3.0.1\\fluid.core.3.0.1.nupkg.sha512",
     "C:\\Users\\ranma\\.nuget\\packages\\microsoft.data.sqlite\\10.0.0\\microsoft.data.sqlite.10.0.0.nupkg.sha512",
     "C:\\Users\\ranma\\.nuget\\packages\\microsoft.data.sqlite.core\\10.0.0\\microsoft.data.sqlite.core.10.0.0.nupkg.sha512",
     "C:\\Users\\ranma\\.nuget\\packages\\microsoft.extensions.hosting.windowsservices\\10.0.0\\microsoft.extensions.hosting.windowsservices.10.0.0.nupkg.sha512",
+    "C:\\Users\\ranma\\.nuget\\packages\\parlot\\2.5.1\\parlot.2.5.1.nupkg.sha512",
     "C:\\Users\\ranma\\.nuget\\packages\\sqlitepclraw.bundle_e_sqlite3\\2.1.11\\sqlitepclraw.bundle_e_sqlite3.2.1.11.nupkg.sha512",
     "C:\\Users\\ranma\\.nuget\\packages\\sqlitepclraw.core\\2.1.11\\sqlitepclraw.core.2.1.11.nupkg.sha512",
     "C:\\Users\\ranma\\.nuget\\packages\\sqlitepclraw.lib.e_sqlite3\\2.1.11\\sqlitepclraw.lib.e_sqlite3.2.1.11.nupkg.sha512",

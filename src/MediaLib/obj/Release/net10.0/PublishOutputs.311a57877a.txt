@@ -6,8 +6,10 @@ C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib\bin\Re
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib\bin\Release\net10.0\publish\MediaLib.deps.json
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib\bin\Release\net10.0\publish\MediaLib.runtimeconfig.json
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib\bin\Release\net10.0\publish\MediaLib.pdb
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib\bin\Release\net10.0\publish\Fluid.dll
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib\bin\Release\net10.0\publish\Microsoft.Data.Sqlite.dll
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib\bin\Release\net10.0\publish\Microsoft.Extensions.Hosting.WindowsServices.dll
+C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib\bin\Release\net10.0\publish\Parlot.dll
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib\bin\Release\net10.0\publish\SQLitePCLRaw.batteries_v2.dll
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib\bin\Release\net10.0\publish\SQLitePCLRaw.core.dll
 C:\Users\ranma\WorkBuddy\spaces\2026_12_12_15-19-05\MediaLib\src\MediaLib\bin\Release\net10.0\publish\SQLitePCLRaw.provider.e_sqlite3.dll
