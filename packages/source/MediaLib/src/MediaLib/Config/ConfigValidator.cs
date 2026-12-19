@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using Fluid;
 
 namespace MediaLib.Config;
 
@@ -10,6 +12,59 @@ namespace MediaLib.Config;
 public static class ConfigValidator
 {
     public sealed record Issue(string Key, string Message);
+
+    /// <summary>命名模板可用变量白名单。目录层级要素与兼容的历史变量都在此列。</summary>
+    public static readonly HashSet<string> TemplateVariables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "category", "region", "genre", "title", "original_title", "year", "season",
+        "episode", "part", "episode_title", "episode_count", "resolution", "source", "ext"
+    };
+
+    /// <summary>相对整理根目录的最大目录层数（末段为文件名，不计入）。</summary>
+    public const int MaxDirectoryLevels = 3;
+
+    /// <summary>Liquid 语言自身的标签/关键字，不参与变量白名单判定。</summary>
+    private static readonly HashSet<string> LiquidKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "if", "else", "elsif", "endif", "unless", "endunless", "for", "endfor", "case", "when", "endcase",
+        "break", "continue", "assign", "capture", "endcapture", "include", "render", "comment", "endcomment", "raw", "endraw"
+    };
+
+    private static readonly FluidParser LiquidParser = new();
+
+    /// <summary>
+    /// 模板静态校验：Liquid 语法合法、变量在白名单内、末段含 ext、目录段数 ≤ 三层。
+    /// 后端用 Fluid 真实解析，前端 Settings.vue 做同构的轻量闭合/配对检查。
+    /// 运行时由 PlanService 对渲染后的实际段数再做一次动态校验（空变量与条件块会塌缩段）。
+    /// </summary>
+    public static Issue ValidateTemplate(string key, string template)
+    {
+        var raw = template ?? "";
+        if (string.IsNullOrWhiteSpace(raw)) return new Issue(key, "模板不能为空");
+
+        // 旧版 {var} 单花括号先升级为 {{var}}，再用 Fluid 做真实语法解析
+        var source = Regex.Replace(raw, @"(?<!\{)\{(\w+)\}(?!\})", m => "{{" + m.Groups[1].Value + "}}");
+        if (!LiquidParser.TryParse(source, out _, out var errors))
+            return new Issue(key, "Liquid 语法错误：" + string.Join("；", errors));
+
+        // 提取 {{var}} 与 {% if/elsif/unless/case/when var %} 里的变量，排除 Liquid 关键字
+        var names = Regex.Matches(source, @"\{\{\s*(\w+)")
+            .Concat(Regex.Matches(source, @"\{%\s*(?:if|elsif|unless|case|when)\s+(\w+)"))
+            .Select(m => m.Groups[1].Value)
+            .Where(v => !LiquidKeywords.Contains(v) && !TemplateVariables.Contains(v))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (names.Count > 0)
+            return new Issue(key, $"未知变量 {{{string.Join("}, {", names)}}}；可用变量：{string.Join(", ", TemplateVariables.OrderBy(x => x))}");
+
+        var segments = raw.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0) return new Issue(key, "模板不能为空");
+        if (!Regex.IsMatch(segments[^1], @"(?:\{\{\s*ext\s*\}\}|\{ext\})", RegexOptions.IgnoreCase))
+            return new Issue(key, "模板末段（文件名）必须包含 {{ext}} 或 {ext}");
+        var dirLevels = segments.Length - 1;
+        if (dirLevels > MaxDirectoryLevels)
+            return new Issue(key, $"目录层级 {dirLevels} 超过上限 {MaxDirectoryLevels}（相对整理根目录，文件名不计入）");
+        return null;
+    }
 
     // 枚举型配置项：值必须落在候选集合（大小写不敏感）。
     private static readonly Dictionary<string, string[]> Enums = new(StringComparer.OrdinalIgnoreCase)
@@ -58,6 +113,13 @@ public static class ConfigValidator
             !enumValues.Any(a => string.Equals(a, value, StringComparison.OrdinalIgnoreCase)))
             return new Issue(key, $"取值必须是：{string.Join(" / ", enumValues)}");
 
+        // 命名模板：静态校验变量白名单 + 目录层级上限
+        if (key is "template.movie" or "template.series")
+        {
+            var tplIssue = ValidateTemplate(key, value);
+            if (tplIssue != null) return tplIssue;
+        }
+
         switch (item.ValueType)
         {
             case "Json":
@@ -97,7 +159,7 @@ public static class ConfigValidator
         using (doc)
         {
             // 数组型 JSON：元素必须是字符串且非空。
-            if (key is "scan.roots" or "scan.excludePatterns" or "scan.extWhitelist" or "match.sourcePriority" or "strategy.fallbackChain")
+            if (key is "scan.roots" or "scan.excludePatterns" or "scan.extWhitelist" or "match.sourcePriority" or "strategy.fallbackChain" or "template.genrePriority")
             {
                 if (doc.RootElement.ValueKind != JsonValueKind.Array)
                     return new Issue(key, "必须是 JSON 数组，例如 [\"值1\",\"值2\"]");

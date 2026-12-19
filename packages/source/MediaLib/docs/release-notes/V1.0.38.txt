@@ -1,0 +1,34 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.38（目录层级要素与 Fluid 条件模板版）
+发布日期    : 2026-12-20
+交付包      : MediaLib-发布包-V1.0.38.zip / MediaLib-源码包-V1.0.38.zip
+对应说明    : docs/release-notes/V1.0.38.txt
+
+一、新增
+- 命名模板新增三个变量：{category}（大类别：电影/剧集，由作品类型派生）、{region}（地区，取 TMDB origin_country）、{genre}（主类型，取 TMDB genres 并按 template.genrePriority 配置的 genre id 顺序取首个命中，未命中退回 TMDB 原始顺序）。三者与原有变量一样可任意写进 template.movie / template.series。
+- 命名模板引入 Fluid（Liquid 语法）条件判断，支持 {% if %} / {% elsif %} / {% else %} / {% endif %} 等，例如 {% if year %}({{ year }}){% endif %}{{ title }}.{{ ext }}：year 为空时年份与括号一并消失，不再残留空括号。原有 {var} 单花括号写法自动兼容，存量模板零改动可用；{{ var }} 双花括号与 {var} 可混用。
+- 新增配置项 template.genrePriority（JSON 数组，默认 ["16","99","10751"]，即动画/纪录/家庭优先），用于主类型优先级；设置页加变量说明、Liquid 语法提示与常用示例。
+- 启动迁移 WorkHierarchyMigrationService：从已缓存的 match_records.payload（TMDB 详情原始 JSON）解析地区与主类型回填存量作品，不联网、按作品隔离异常；新入库作品在写库时直接填三列，已有作品仅补空值不覆盖人工编辑。
+
+二、修复
+- 目录层级此前无约束，模板可写任意深度；现相对整理根目录最多三层（末段文件名不计入），静态保存时校验 + 整理渲染后按实际段数再校验一次（空变量会塌缩段，静态合规不代表每条作品都合规），超限报 E-PATH 并退回待确认，不会生成过深目录。
+
+三、变更
+- works 表新增 region / genre / category 三列，旧库首次启动自动 ALTER 迁移，空值兜底；无字段删除、无强制作废。
+- 配置校验 ConfigValidator.validateTemplate 升级：用 Fluid 真实解析校验 Liquid 语法，变量白名单覆盖 {{var}} 与条件块变量，末段 ext 校验同时认 {{ext}} 与 {ext}；前端设置页同构轻量校验（闭合/配对/白名单/三层）。非法 Liquid 语法在保存时即被拒绝，不会流到整理阶段。
+- 依赖新增 Fluid.Core 3.0.1（MIT，仅依赖 Parlot），Release 输出含 Fluid.dll + Parlot.dll；注意 NuGet 上另有一个同名抢注包 "Fluid"（游戏 SDK，末版 2.0.2），本项目用的是 Fluid.Core，勿混淆。
+- 本次为前后端协同变更：前端入口 index-CFXwNcGV.js、Settings-BVpkcB6M.js；6 个部署脚本无改动，端口仍为 http://0.0.0.0:5080，认证/权限模型与原有配置项 key 无变化。音乐大类别不接入（媒体库仅覆盖影视），category 仅电影/剧集两类。
+
+四、升级注意事项
+- 本次有数据库 schema 变更：works 表新增三列，旧库首次启动自动迁移（无需手工改库），存量作品的地区/主类型从已缓存的 TMDB 详情回填；app_data（数据库/密钥/日志/凭据）不得删除。
+- 默认命名模板未改，现有配置完全兼容；新变量与 Liquid 语法为可选能力，想用才写进模板。旧 {var} 模板继续可用。
+- 升级前先彻底停止旧服务/进程（确认无 MediaLib.exe、Windows 服务已停止），再解压覆盖；生产禁止单独替换 DLL 热修复，须整包升级。部署依赖不变（.NET 10 ASP.NET Core Runtime 主服务 + .NET 10 Windows Desktop Runtime 托盘）。
+
+五、验证记录
+- 后端 dotnet build -t:Rebuild -c Release 0 警告 0 错误（禁用 SourceLink/SCM 查询规避本地 SHA-256 仓库哈希校验），DLL SHA256=f9658fd2c9a9cd89…，双编码扫描确认 FluidParser / LegacyVarPattern / LiquidKeywords / MaxDirectoryLevels / WorkHierarchyMigrationService / ExtractGenre / genrePriority / category / region 均在 DLL 中。
+- 渲染断言 8 条全过：旧语法兼容、空变量塌缩、Liquid if 空年判假、else 分支、双花括号、新旧混合、非法模板抛 E-PATH、条件块空格处理。
+- 校验断言 9 条全过：合法旧模板、合法 if/else、非法缺 endif、未知变量、末段无 ext、超三层、空模板被拒；过程中发现并修正"末段 ext 只认 {{ext}} 导致旧模板全判非法"的缺陷，改为两种写法都认后全过。
+- 地区/主类型解析边界断言 5 例全过：优先级命中、多地区取首、空值兜底；修复 ExtractRegion 对字符串数组误用 TryGetProperty 的缺陷。
+- 前端 npm run build 通过，dist 22 文件、入口 index-CFXwNcGV.js，无旧 chunk；wwwroot 从干净 dist 重建并逐文件校验 .br/.gz 与 index.html 引用一致。
+- 生产 5080 全程未升级、未触碰；验证在源码与隔离临时探针项目中完成，探针与临时文件已清理。

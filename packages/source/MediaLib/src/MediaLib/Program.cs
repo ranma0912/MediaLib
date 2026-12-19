@@ -100,6 +100,7 @@ builder.Services.AddSingleton<FlowService>();
 builder.Services.AddSingleton<CatalogService>();
 builder.Services.AddSingleton<DuplicateWorkMergeService>();
 builder.Services.AddSingleton<EpisodeDecimalMigrationService>();
+builder.Services.AddSingleton<WorkHierarchyMigrationService>();
 builder.Services.AddSingleton<PosterService>();
 builder.Services.AddSingleton<SearchService>();
 builder.Services.AddSingleton<PlanService>();
@@ -160,6 +161,10 @@ await app.Services.GetRequiredService<DuplicateWorkMergeService>().MergeAsync();
 // 幂等执行；仅当列类型仍为 INTEGER 时才在线备份并改表。须在合并作品之后执行。
 var migratedEpisodes = await app.Services.GetRequiredService<EpisodeDecimalMigrationService>().MigrateAsync();
 if (migratedEpisodes != null) app.Logger.LogInformation("分集集数已升级为小数支持：{Result}", System.Text.Json.JsonSerializer.Serialize(migratedEpisodes));
+
+// 目录层级要素：为存量作品从已缓存的 TMDB 详情回填地区/主类型/大类别（不联网，幂等）。
+var migratedHierarchy = await app.Services.GetRequiredService<WorkHierarchyMigrationService>().MigrateAsync();
+if (migratedHierarchy != null) app.Logger.LogInformation("作品目录层级回填：{Result}", System.Text.Json.JsonSerializer.Serialize(migratedHierarchy));
 
 
 app.UseExceptionHandler(errorApp => errorApp.Run(async ctx =>

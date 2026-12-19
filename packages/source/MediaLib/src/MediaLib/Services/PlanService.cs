@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Fluid;
 using MediaLib.Config;
 using MediaLib.Data;
 using MediaLib.Infrastructure;
@@ -72,6 +73,7 @@ public sealed class PlanService
             }
             var parsed = _parser.Parse(src);
             var (epText, partText) = FormatEpisode(parsed.Episode);
+            var workType = work["type"] as string ?? "movie";
             var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["title"] = (string)work["title"], ["original_title"] = work["original_title"] as string ?? "",
@@ -79,7 +81,10 @@ public sealed class PlanService
                 ["episode"] = epText, ["part"] = partText, ["episode_title"] = "",
                 ["episode_count"] = work["episode_count"]?.ToString() ?? "", ["resolution"] = parsed.TechTags.FirstOrDefault(t => Regex.IsMatch(t, "^\\d+p$", RegexOptions.IgnoreCase)) ?? "",
                 ["source"] = parsed.TechTags.FirstOrDefault(t => Regex.IsMatch(t, "Rip|BluRay|WEB", RegexOptions.IgnoreCase)) ?? "",
-                ["ext"] = PathUtil.Ext(src)
+                ["ext"] = PathUtil.Ext(src),
+                ["category"] = workType == "movie" ? "电影" : "剧集",
+                ["region"] = work["region"] as string ?? "",
+                ["genre"] = work["genre"] as string ?? ""
             };
             if (parsed.Episode.HasValue)
             {
@@ -88,7 +93,16 @@ public sealed class PlanService
                 if (ep != null) vars["episode_title"] = ep["title"] as string ?? "";
             }
             var rendered = Render(tpl, vars);
-            var relative = string.Join('\\', rendered.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries)
+            var renderedSegments = rendered.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+            // 运行时动态校验：静态模板段数合规，但空变量（如无 region/genre）会塌缩段，
+            // 这里按实际渲染结果复核层数，防止模板在部分作品上生成超深目录。
+            if (renderedSegments.Length == 0 || renderedSegments.Length - 1 > ConfigValidator.MaxDirectoryLevels)
+            {
+                draft.Conflict = true; draft.ErrorClass = "E-PATH";
+                draft.Validation.Add($"渲染后目录层级 {Math.Max(0, renderedSegments.Length - 1)} 超过上限 {ConfigValidator.MaxDirectoryLevels}（模板 {templateKey}）");
+                result.Add(draft); continue;
+            }
+            var relative = string.Join('\\', renderedSegments
                 .Select(s => PathUtil.SanitizeSegment(s, cfg.Str("template.illegalCharPolicy", "ReplaceUnderscore"))));
             var dst = Path.Combine(targetRoot, relative);
             draft.TargetPath = dst;
@@ -168,7 +182,7 @@ public sealed class PlanService
         var illegal = cfg.Str("template.illegalCharPolicy", "ReplaceUnderscore");
 
         var rows = await _db.QueryAsync(@"SELECT f.id file_id,f.path,f.size,f.match_state,f.organize_state,
-          w.id work_id,w.title,w.original_title,w.year,w.type,w.episode_count,
+          w.id work_id,w.title,w.original_title,w.year,w.type,w.episode_count,w.region,w.genre,
           (SELECT title FROM episodes e WHERE e.work_id=w.id LIMIT 1) sample_episode_title
           FROM media_files f
           JOIN match_records m ON m.media_file_id=f.id AND m.state='Selected'
@@ -181,6 +195,7 @@ public sealed class PlanService
             var src = (string)r["path"];
             var parsed = _parser.Parse(src);
             var (epText, partText) = FormatEpisode(parsed.Episode);
+            var rowType = r["type"] as string ?? "movie";
             var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["title"] = (string)r["title"], ["original_title"] = r["original_title"] as string ?? "",
@@ -189,7 +204,10 @@ public sealed class PlanService
                 ["episode_count"] = r["episode_count"]?.ToString() ?? "",
                 ["resolution"] = parsed.TechTags.FirstOrDefault(t => Regex.IsMatch(t, "^\\d+p$", RegexOptions.IgnoreCase)) ?? "",
                 ["source"] = parsed.TechTags.FirstOrDefault(t => Regex.IsMatch(t, "Rip|BluRay|WEB", RegexOptions.IgnoreCase)) ?? "",
-                ["ext"] = PathUtil.Ext(src)
+                ["ext"] = PathUtil.Ext(src),
+                ["category"] = rowType == "movie" ? "电影" : "剧集",
+                ["region"] = r["region"] as string ?? "",
+                ["genre"] = r["genre"] as string ?? ""
             };
             var rendered = Render(tpl, vars);
             var relative = string.Join('\\', rendered.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries)
@@ -210,9 +228,30 @@ public sealed class PlanService
         return new { items = paged, total, page, size };
     }
 
+    /// <summary>
+    /// Liquid 模板解析器的单例入口（FluidParser 解析线程安全，TemplateContext 每次渲染新建）。
+    /// 用 Fluid 作为唯一渲染引擎：旧版 {var} 单花括号占位符在渲染前统一升级为 {{var}}，
+    /// 因此存量模板零改动可用，同时支持 {{ }} / {% if %} 等完整 Liquid 语法。
+    /// </summary>
+    private static readonly FluidParser LiquidParser = new();
+
+    /// <summary>把旧版 {var} 单花括号占位符转成 Liquid 的 {{var}}；已有的 {{ }} 与 {% %} 不动。</summary>
+    private static readonly Regex LegacyVarPattern = new(@"(?<!\{)\{(\w+)\}(?!\})", RegexOptions.Compiled);
+
     public static string Render(string template, Dictionary<string, string> vars)
     {
-        var s = Regex.Replace(template, @"\{(\w+)\}", m => vars.TryGetValue(m.Groups[1].Value, out var v) ? v : "");
+        var source = LegacyVarPattern.Replace(template ?? "", m => "{{" + m.Groups[1].Value + "}}");
+        if (!LiquidParser.TryParse(source, out var parsed, out var errors))
+            throw new AppException("E-PATH", "命名模板语法错误：" + string.Join("；", errors), 422);
+
+        var context = new TemplateContext();
+        foreach (var kv in vars)
+            // 空值不注入：Liquid 中未定义变量即 nil，{% if year %} 对 nil 判假；
+            // 若注入空字符串，Liquid 会判为真，导致空括号/空目录段残留。
+            if (!string.IsNullOrEmpty(kv.Value))
+                context.SetValue(kv.Key, kv.Value);
+
+        var s = parsed.Render(context);
         s = Regex.Replace(s, @"[ \t]*-[ \t]*(?=[\\/]|$)", "");
         s = Regex.Replace(s, @"[\\/]{2,}", "/");
         return s.Trim();

@@ -53,6 +53,8 @@ public sealed class ConfigSnapshot
     public string AnidbClientVer => Str("anidb.clientver", "1");
     public List<string> ParseRules => Lines("parse.rules");
     public List<string> IgnoreRules => Lines("parse.ignoreRules");
+    /// <summary>主类型优先级：按 genre id 顺序取首个命中的 TMDB 类型名；默认动画/纪录/家庭优先。</summary>
+    public List<string> GenrePriority => List("template.genrePriority");
 }
 
 public sealed class ConfigService
@@ -137,6 +139,7 @@ re:(\d{1,4})[\s._-]*[Pp][Aa][Rr][Tt][\s._-]*1\b=>$1
         new ConfigItem("parse","reparseOnChange","false","Bool"),
         new ConfigItem("template","movie","{title} ({year})/{title} ({year}).{ext}"),
         new ConfigItem("template","series","{title}/Season {season}/{title} - S{season}E{episode}{part} - {episode_title}.{ext}"),
+        new ConfigItem("template","genrePriority","[\"16\",\"99\",\"10751\"]","Json"),
         new ConfigItem("template","illegalCharPolicy","ReplaceUnderscore"),
         new ConfigItem("template","longPathPrefix","false","Bool"),
         new ConfigItem("strategy","targetRoot",""),
