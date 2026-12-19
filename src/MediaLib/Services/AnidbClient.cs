@@ -91,19 +91,22 @@ public sealed class AnidbClient
     public async Task<List<CandidateRecord>> SearchAsync(string title, CancellationToken ct)
     {
         if (!Configured) return new();
-        var aids = await FindAidsAsync(title, ct);
+        var matches = await FindMatchesAsync(title, ct);
         var result = new List<CandidateRecord>();
-        foreach (var aid in aids.Take(5))
+        foreach (var m in matches.Take(5))
         {
             ct.ThrowIfCancellationRequested();
-            var rec = await HttpAnimeAsync(aid, ct);
-            if (rec != null) result.Add(rec);
+            var rec = await HttpAnimeAsync(m.Aid, ct);
+            if (rec == null) continue;
+            // 短名前缀命中的是「别名 → 官方全称」推断，不如全等命中可靠，
+            // 置信度压到 80（TMDB 全等 90、模糊 55~90），避免把推断结果挤到精确结果前面。
+            result.Add(m.Exact ? rec : rec with { Confidence = Math.Min(rec.Confidence, 80) });
         }
         return result;
     }
 
-    /// <summary>标题转储（每日至多一次）做别名 → aid 离线映射。</summary>
-    private async Task<List<string>> FindAidsAsync(string title, CancellationToken ct)
+    /// <summary>标题转储（每日至多一次）做别名 → aid 离线映射。返回 aid 与是否全等命中。</summary>
+    private async Task<List<TitleMatch>> FindMatchesAsync(string title, CancellationToken ct)
     {
         var dumpPath = _cfg.Current.Str("anidb.titleDumpPath");
         string content = null;
@@ -131,16 +134,76 @@ public sealed class AnidbClient
                 catch { content = row?["payload"] as string; }
             }
         }
-        if (string.IsNullOrEmpty(content)) return new();
-        var needle = title.ToLowerInvariant().Replace(" ", "");
-        var aids = new List<string>();
+        return MatchTitles(content, title);
+    }
+
+    /// <summary>单条标题匹配的辅助记录：aid、是否全等、标题类型优先级、规范化长度。</summary>
+    internal sealed record TitleMatch(string Aid, bool Exact, int TypeRank, int TitleLength);
+
+    /// <summary>标题规范化：保留字母数字（含 CJK）并统一小写，丢弃空格与标点。</summary>
+    internal static string NormalizeTitle(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return "";
+        var sb = new StringBuilder(s.Length);
+        foreach (var ch in s)
+            if (char.IsLetterOrDigit(ch)) sb.Append(char.ToLowerInvariant(ch));
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 词边界前缀：规范化后的 original 以 needle 开头，且 needle 在原串中的结束位置
+    /// 紧跟分隔符或到串尾。避免 "One" 误命中 "OnePieceFan"，但允许
+    /// "Chikuwa Senki" 命中 "Chikuwa Senki: Ore no Kawaii de Chikyuu Shinryaku"。
+    /// </summary>
+    private static bool HasBoundaryPrefix(string original, string needle)
+    {
+        var i = 0;
+        foreach (var ch in original)
+        {
+            if (!char.IsLetterOrDigit(ch))
+            {
+                if (i == needle.Length) return true;
+                continue;
+            }
+            if (i >= needle.Length) return false;
+            if (char.ToLowerInvariant(ch) != needle[i]) return false;
+            i++;
+        }
+        return i == needle.Length;
+    }
+
+    /// <summary>
+    /// 纯函数：从标题转储中匹配检索词。全等优先，其次短名的词边界前缀；
+    /// 短词（规范化后 &lt;4 字符）不做前缀推断，防止单字母/季号误命中。
+    /// 排序：全等 → 官方主标题(type 1/4) → 短标题(3) → 别名(2) → 更短标题。
+    /// </summary>
+    internal static List<TitleMatch> MatchTitles(string content, string title)
+    {
+        var result = new List<TitleMatch>();
+        var needle = NormalizeTitle(title);
+        if (needle.Length < 2 || string.IsNullOrEmpty(content)) return result;
+        var allowPrefix = needle.Length >= 4;
         foreach (var line in content.Split('\n'))
         {
+            if (line.Length == 0 || line[0] == '#') continue;
             var parts = line.Split('|');
             if (parts.Length < 4) continue;
-            if (parts[3].Trim().ToLowerInvariant().Replace(" ", "") == needle && !aids.Contains(parts[0])) aids.Add(parts[0]);
+            var original = parts[3].Trim();
+            var normalized = NormalizeTitle(original);
+            if (normalized.Length < needle.Length) continue;
+            var exact = normalized == needle;
+            if (!exact && !(allowPrefix && HasBoundaryPrefix(original, needle))) continue;
+            var typeRank = parts[1].Trim() switch { "1" => 0, "4" => 1, "3" => 2, "2" => 3, _ => 4 };
+            result.Add(new TitleMatch(parts[0].Trim(), exact, typeRank, normalized.Length));
         }
-        return aids;
+        // 同一 aid 可能有多条标题命中，只保留最优先的一条，避免占满 Take(5) 名额。
+        return result
+            .OrderBy(m => m.Exact ? 0 : 1)
+            .ThenBy(m => m.TypeRank)
+            .ThenBy(m => m.TitleLength)
+            .GroupBy(m => m.Aid, StringComparer.Ordinal)
+            .Select(g => g.First())
+            .ToList();
     }
 
     /// <summary>UDP API：AUTH → ANIME，用于剧集级信息；无账号时返回 null 由 HTTP/TMDB 补充。</summary>
