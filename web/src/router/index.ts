@@ -13,7 +13,9 @@ const routes = [
   { path: '/tasks', name: 'tasks', component: () => import('../views/Tasks.vue'), meta: { title: 'P-11 任务队列', permission: 'view' } },
   { path: '/watch', name: 'watch', component: () => import('../views/Watch.vue'), meta: { title: 'P-10/P-14 监控事件与健康', permission: 'view' } },
   { path: '/logs', name: 'logs', component: () => import('../views/Logs.vue'), meta: { title: 'P-12 日志与错误中心', permission: 'view' } },
-  { path: '/maintenance', name: 'maintenance', component: () => import('../views/Maintenance.vue'), meta: { title: 'P-07/P-13 缓存与索引维护', permission: 'config' } },
+  // 旧「缓存与维护」页整体下线，仅保留检索对照缓存管理；旧链接重定向避免书签失效。
+  { path: '/maintenance', redirect: '/keyword-cache' },
+  { path: '/keyword-cache', name: 'keyword-cache', component: () => import('../views/KeywordCache.vue'), meta: { title: '检索关键词对照缓存', permission: 'config' } },
   { path: '/settings', name: 'settings', component: () => import('../views/Settings.vue'), meta: { title: 'P-15～P-20 系统设置', permission: 'config' } },
   { path: '/audit', name: 'audit', component: () => import('../views/Audit.vue'), meta: { title: 'P-19 审计记录', permission: 'audit' } },
   { path: '/about', name: 'about', component: () => import('../views/About.vue'), meta: { title: 'P-20 关于', permission: 'view' } }

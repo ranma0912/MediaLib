@@ -91,6 +91,7 @@ builder.Services.AddSingleton<ConfigService>();
 builder.Services.AddSingleton<AuthService>();
 builder.Services.AddSingleton<LoginSecurityService>();
 builder.Services.AddSingleton<ParserService>();
+builder.Services.AddSingleton<KeywordIndexService>();
 builder.Services.AddSingleton<ScanService>();
 builder.Services.AddSingleton<TmdbClient>();
 builder.Services.AddSingleton<AnidbClient>();
