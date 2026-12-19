@@ -20,13 +20,21 @@ public sealed class UnifiedLogService
 
     /// <summary>
     /// 查询统一日志。level/category/keyword/from/to 均为可选筛选；
+    /// source 为 task/runtime 时只返回对应来源，空则两类合并；
     /// focusId 命中时自动定位到其所在页，并在条目上标记 focused=true。
     /// </summary>
     public async Task<object> QueryAsync(
         int page, int size, string level, string category, string keyword,
-        string from, string to, string focusId)
+        string from, string to, string focusId, string source = "")
     {
         var all = await CollectAsync();
+
+        // 来源过滤：日志中心分 tab 展示时用 task/runtime 将两类日志分离。
+        // Source 值为中文展示名（"任务日志"/"运行日志"），这里映射查询参数。
+        if (string.Equals(source, "task", StringComparison.OrdinalIgnoreCase))
+            all = all.Where(x => x.Source == "任务日志").ToList();
+        else if (string.Equals(source, "runtime", StringComparison.OrdinalIgnoreCase))
+            all = all.Where(x => x.Source == "运行日志").ToList();
 
         if (!string.IsNullOrWhiteSpace(level))
             all = all.Where(x => string.Equals(x.Level, level, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -121,6 +129,32 @@ public sealed class UnifiedLogService
 
         var rows = await _db.QueryAsync(
             "SELECT id,task_id,task_type,level,message,state,file,api,elapsed_ms,error_code,created_at FROM task_logs");
+
+        // 任务日志的 file 字段历史上混用「完整路径」与「media_files.id 字符串」
+        // （整理异常退回 E-REVERT 写的是 id），详情里直接显示数字很不直观。
+        // 这里统一转成文件名：纯数字先批量查出路径，避免逐条查库。
+        var numericIds = new HashSet<long>();
+        foreach (var r in rows)
+        {
+            var raw = r["file"] as string;
+            if (!string.IsNullOrWhiteSpace(raw) && long.TryParse(raw.Trim(), out var id))
+                numericIds.Add(id);
+        }
+        var idPaths = new Dictionary<long, string>();
+        if (numericIds.Count > 0)
+        {
+            var ids = numericIds.ToList();
+            for (var i = 0; i < ids.Count; i += 400)
+            {
+                var chunk = ids.Skip(i).Take(400).ToList();
+                var found = await _db.QueryAsync(
+                    "SELECT id,path FROM media_files WHERE id IN (" + Db.Placeholders(chunk.Count) + ")",
+                    chunk.Select(x => (object)x).ToArray());
+                foreach (var m in found)
+                    idPaths[Convert.ToInt64(m["id"])] = m["path"] as string ?? "";
+            }
+        }
+
         foreach (var r in rows)
         {
             var rawTime = r["created_at"] as string ?? "";
@@ -129,6 +163,7 @@ public sealed class UnifiedLogService
             var code = r["error_code"] as string ?? "";
             var taskType = r["task_type"] as string ?? "";
             var taskId = r["task_id"] as string ?? "";
+            var rawFile = r["file"] as string ?? "";
             result.Add(new UnifiedEntry
             {
                 Id = "task:" + Convert.ToInt64(r["id"]),
@@ -145,8 +180,8 @@ public sealed class UnifiedLogService
                 {
                     id = Convert.ToInt64(r["id"]), task_id = taskId, task_type = taskType,
                     level = level, error_code = code, state = r["state"] as string ?? "",
-                    file = r["file"] as string ?? "", api = r["api"] as string ?? "",
-                    elapsed_ms = r["elapsed_ms"], created_at = rawTime
+                    file = FileDisplayName(rawFile, idPaths), file_path = FileOriginalPath(rawFile, idPaths),
+                    api = r["api"] as string ?? "", elapsed_ms = r["elapsed_ms"], created_at = rawTime
                 }
             });
         }
@@ -175,6 +210,27 @@ public sealed class UnifiedLogService
             });
         }
         return result;
+    }
+
+    /// <summary>任务日志 file 字段的展示名：路径取文件名，数字 id 查表后取文件名；查不到则保留原值并说明。</summary>
+    private static string FileDisplayName(string raw, Dictionary<long, string> idPaths)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var value = raw.Trim();
+        if (!long.TryParse(value, out var id)) return Path.GetFileName(value);
+        if (idPaths.TryGetValue(id, out var path) && !string.IsNullOrWhiteSpace(path))
+            return Path.GetFileName(path);
+        return $"文件 #{id}（记录已不存在）";
+    }
+
+    /// <summary>保留 file 的原始定位信息：id 解析成功时给完整路径，否则原样返回。</summary>
+    private static string FileOriginalPath(string raw, Dictionary<long, string> idPaths)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var value = raw.Trim();
+        if (long.TryParse(value, out var id) && idPaths.TryGetValue(id, out var path) && !string.IsNullOrWhiteSpace(path))
+            return path;
+        return value;
     }
 
     private static DateTime ParseTaskTime(string s)

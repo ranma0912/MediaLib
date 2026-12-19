@@ -18,6 +18,8 @@ public sealed class ScanService
         var cfg = _cfg.Current;
         var added = 0; var changed = 0; var missing = 0; var failed = 0; var total = 0;
         var errors = new List<object>();
+        // 本次新增/变更文件的 id：扫描完成后仅供自动匹配处理这批文件，而非全量待办
+        var touchedIds = new List<long>();
         var roots = cfg.ScanRoots;
 
         // 全量扫描防呆：清空索引前必须确认扫描根有效，否则拒绝清空，
@@ -85,7 +87,7 @@ public sealed class ScanService
                     if (old != null && incremental && Convert.ToInt64(old["size"]) == probe.Size && (old["mtime_utc"] as string) == probe.Mtime)
                         continue;
                     if (old != null) changed++; else added++;
-                    await UpsertCoreAsync(conn, tx, file, probe.Size, probe.Mtime, ctx is null);
+                    touchedIds.Add(await UpsertCoreAsync(conn, tx, file, probe.Size, probe.Mtime, ctx is null));
                     total++;
                 }
                 // 标记未出现的文件为缺失（仅全量扫描执行）
@@ -114,7 +116,8 @@ public sealed class ScanService
         var report = new Dictionary<string, object>
         {
             ["added"] = added, ["changed"] = changed, ["missing"] = missing,
-            ["failed"] = failed, ["total"] = total, ["errors"] = errors
+            ["failed"] = failed, ["total"] = total, ["errors"] = errors,
+            ["touchedIds"] = touchedIds
         };
         await _db.ExecuteAsync("INSERT INTO task_logs(task_id,task_type,level,message,state,created_at,error_code) VALUES($p0,'Scan','Info',$p1,'Completed',$p2,NULL)",
             ctx?.TaskId ?? "manual", $"扫描完成：新增 {added}，变更 {changed}，缺失 {missing}，失败 {failed}；明细：{Api.J(errors)}", Db.NowText());
@@ -130,7 +133,8 @@ public sealed class ScanService
         await tx.CommitAsync();
     }
 
-    private async Task UpsertCoreAsync(SqliteConnection conn, SqliteTransaction tx, string file, long size, string mtime, bool hashEnabled)
+    /// <summary>登记/更新单个文件，返回其 media_files.id（供扫描后自动匹配锁定本次新增/变更文件）。</summary>
+    private async Task<long> UpsertCoreAsync(SqliteConnection conn, SqliteTransaction tx, string file, long size, string mtime, bool hashEnabled)
     {
         var norm = PathUtil.NormKey(file);
         var hash = hashEnabled ? ComputeHash(file) : null;
@@ -144,6 +148,8 @@ public sealed class ScanService
           scan_state='Indexed',updated_at=excluded.updated_at,scanned_at=excluded.scanned_at",
           file, norm, size, mtime, volume, PathUtil.VolumeFs(file), FileSystemOps.DetectContainer(file),
           PathUtil.Ext(file), hash, Db.NowText());
+        var id = await _db.ScalarCoreAsync(conn, tx, "SELECT id FROM media_files WHERE path_norm=$p0", norm);
+        return Convert.ToInt64(id);
     }
 
     private static string ComputeHash(string file)

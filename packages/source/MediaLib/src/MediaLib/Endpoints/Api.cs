@@ -442,14 +442,20 @@ public static class Api
 
     private static void MapWorkflow(WebApplication app)
     {
-        app.MapPost("/api/scans", async (HttpContext ctx, TaskQueue queue, ScanService scan) =>
+        app.MapPost("/api/scans", async (HttpContext ctx, TaskQueue queue, ScanService scan, AutoMatchQueue auto) =>
         {
             ctx.Require("organize");
             var b = await Body(ctx);
             var incremental = B(b, "incremental", true);
             var clear = B(b, "clear", false);
-            var id = await queue.EnqueueAsync("Scan", (c, ct) => scan.ScanAsync(incremental, c, ct, clear), ctx.User.Identity.Name,
-                clear ? "scan-full-rebuild" : "scan");
+            // 用户名在回调外取（后台任务内不能捕获 HttpContext）；扫描完成后只对本次新增/变更文件入队自动匹配
+            var user = ctx.User.Identity.Name;
+            var id = await queue.EnqueueAsync("Scan", async (c, ct) =>
+            {
+                var report = await scan.ScanAsync(incremental, c, ct, clear);
+                if (report.TryGetValue("touchedIds", out var raw) && raw is List<long> ids && ids.Count > 0)
+                    await auto.EnqueueAsync(user ?? "system", ids);
+            }, user, clear ? "scan-full-rebuild" : "scan");
             return Ok(new { taskId = id }, ctx);
         });
         app.MapGet("/api/scan-reports", async (HttpContext ctx, Db db) =>
@@ -744,7 +750,7 @@ public static class Api
             return Ok(await logs.QueryAsync(
                 Qi(ctx, "page", 1), Qi(ctx, "size", 30),
                 Q(ctx, "level"), Q(ctx, "category"), Q(ctx, "q"),
-                Q(ctx, "from"), Q(ctx, "to"), Q(ctx, "focus")), ctx);
+                Q(ctx, "from"), Q(ctx, "to"), Q(ctx, "focus"), Q(ctx, "source")), ctx);
         });
         app.MapGet("/api/logs/unified/detail", async (HttpContext ctx, UnifiedLogService logs) =>
         {

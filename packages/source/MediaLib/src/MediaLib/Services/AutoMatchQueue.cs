@@ -28,19 +28,25 @@ public sealed class AutoMatchQueue : BackgroundService
         OrganizeService organize)
     { _db = db; _hub = hub; _matches = matches; _cfg = cfg; _organize = organize; }
 
-    /// <summary>入队一个自动匹配任务；若已有排队的任务则直接复用，返回 taskId 与是否新入队。</summary>
-    public async Task<(string taskId, bool created)> EnqueueAsync(string user)
+    /// <summary>
+    /// 入队一个自动匹配任务；若已有排队的任务则直接复用，返回 taskId 与是否新入队。
+    /// fileIds 非空时只处理指定文件（扫描/监视器新增文件用），为空则处理全部待办（手动兜底重跑）。
+    /// </summary>
+    public async Task<(string taskId, bool created)> EnqueueAsync(string user, IReadOnlyList<long> fileIds = null)
     {
-        // 去重：已存在排队或运行中的自动匹配任务时，不重复创建，返回同一 taskId 供前端跟踪
+        var payload = fileIds == null || fileIds.Count == 0 ? "" : string.Join(",", fileIds.Distinct());
+        // 去重：已存在排队或运行中的自动匹配任务时，复用同一 taskId 供前端跟踪。
+        // 指定 fileIds 的增量批次与全量兜底 payload 不同，各自独立去重，避免新建文件被已有全量任务吞掉或反之。
         var existing = await _db.FirstAsync(
-            $"SELECT id FROM tasks WHERE type='{TaskType}' AND state IN ('Queued','Running') ORDER BY created_at DESC LIMIT 1");
+            $"SELECT id FROM tasks WHERE type='{TaskType}' AND state IN ('Queued','Running') AND COALESCE(payload,'')=$p0 ORDER BY created_at DESC LIMIT 1",
+            payload);
         if (existing != null) return (Convert.ToString(existing["id"])!, false);
 
         var id = Guid.NewGuid().ToString("N");
         await _db.ExecuteAsync(@"INSERT INTO tasks(id,type,state,priority,payload,created_at,operator,progress,stage)
           VALUES($p0,$p1,'Queued',0,$p2,$p3,$p4,0,'已入队，等待执行')",
-          id, TaskType, "", Db.NowText(), user);
-        await _channel.Writer.WriteAsync(new AutoMatchEnvelope(id, user));
+          id, TaskType, payload, Db.NowText(), user);
+        await _channel.Writer.WriteAsync(new AutoMatchEnvelope(id, user, payload));
         await PushAsync(new ProgressMessage(id, TaskType, 0, "已入队，等待执行", 0, 0, "Queued"));
         return (id, true);
     }
@@ -65,6 +71,8 @@ public sealed class AutoMatchQueue : BackgroundService
             await PushAsync(new ProgressMessage(env.Id, TaskType, 0, "正在检索媒体信息", 0, 0, "Running"));
 
             _matches.SetCacheDays(_cfg.Current.CacheTtlDays);
+            // payload 中带 fileIds 时只处理本次新增/变更文件，否则全量兜底
+            var fileIds = ParseFileIds(env.Payload);
             // 进度分段：检索+自动确认占 0~60%，自动整理落盘占 60~100%
             var result = await _matches.AutoProcessAsync(env.User, linked.Token, (percent, stage, processed, total) =>
             {
@@ -74,7 +82,7 @@ public sealed class AutoMatchQueue : BackgroundService
                    .GetAwaiter().GetResult();
                 PushAsync(new ProgressMessage(env.Id, TaskType, p, stage, processed, total, "Running"))
                    .GetAwaiter().GetResult();
-            });
+            }, fileIds);
 
             if (linked.IsCancellationRequested)
             {
@@ -192,6 +200,16 @@ public sealed class AutoMatchQueue : BackgroundService
         }
     }
 
+    /// <summary>解析 task payload 中的 fileId 列表；空表示全量兜底。</summary>
+    private static IReadOnlyList<long> ParseFileIds(string payload)
+    {
+        if (string.IsNullOrWhiteSpace(payload)) return null;
+        var ids = new List<long>();
+        foreach (var part in payload.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            if (long.TryParse(part.Trim(), out var id)) ids.Add(id);
+        return ids.Count > 0 ? ids : null;
+    }
+
     /// <summary>同步上报进度（供整理阶段的 ITaskContext 桥接回调使用）。</summary>
     private void Report(string id, int percent, string stage, int processed, int total)
     {
@@ -217,5 +235,5 @@ public sealed class AutoMatchQueue : BackgroundService
             => _report(percent, stage, processed, total);
     }
 
-    private sealed record AutoMatchEnvelope(string Id, string User);
+    private sealed record AutoMatchEnvelope(string Id, string User, string Payload);
 }
