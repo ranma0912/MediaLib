@@ -1,86 +1,108 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { api } from '../api/client'
 import { useAppStore } from '../stores/app'
 import Pager from '../components/Pager.vue'
 
 const store = useAppStore()
+const route = useRoute()
 const PAGE_SIZE = 30
 const REFRESH_MS = 60 * 1000
-const tab = ref<'task' | 'runtime'>('task')
+
+/* 统一日志：任务日志 + 后端运行日志合并，按时间倒序，服务端分页与筛选 */
+const logs = ref<any[]>([])
+const total = ref(0), page = ref(1)
+const level = ref(''), category = ref(''), keyword = ref('')
+const dateFrom = ref(''), dateTo = ref('')
 const autoRefresh = ref(true)
 const lastRefresh = ref('')
+const expanded = ref('')
+const details = ref<Record<string, any>>({})
 let timer: number | undefined
 let searchTimer: number | undefined
+// 仪表板跳转带来的定位 id；请求一次后清空，避免后续翻页反复定位
+const focusId = ref(typeof route.query.focus === 'string' ? route.query.focus : '')
 
-/* 任务日志：数据库记录，服务端分页、时间倒序 */
-const logs = ref<any[]>([])
-const level = ref(''), errorCode = ref('')
-const taskTotal = ref(0), taskPage = ref(1)
+const LEVELS = [
+  { v: 'Critical', label: 'Critical 严重' }, { v: 'Error', label: 'Error 错误' },
+  { v: 'Warning', label: 'Warning 警告' }, { v: 'Info', label: 'Info 信息' },
+  { v: 'Debug', label: 'Debug 调试' }
+]
+const CATEGORY_HINTS = ['E-CONFLICT', 'E-REVERT', 'E-PATH', 'E-FILE', 'E-STAGE', 'E-LOCK', 'E-VOLUME', 'E-SPACE', 'E-NET', 'E-AUTH']
 
-async function loadTask() {
+function queryString() {
+  const p = new URLSearchParams({
+    page: String(page.value), size: String(PAGE_SIZE),
+    level: level.value, category: category.value.trim(), q: keyword.value.trim(),
+    from: dateFrom.value, to: dateTo.value
+  })
+  if (focusId.value) p.set('focus', focusId.value)
+  return p.toString()
+}
+
+async function load() {
   try {
-    const r = await api.get<any>(`/api/logs?page=${taskPage.value}&size=${PAGE_SIZE}&level=${encodeURIComponent(level.value)}&errorCode=${encodeURIComponent(errorCode.value)}`)
+    const r = await api.get<any>(`/api/logs/unified?${queryString()}`)
     logs.value = r.items || []
-    taskTotal.value = r.total || 0
+    total.value = r.total || 0
+    if (r.focused) {
+      page.value = r.page
+      expanded.value = r.focused
+      await loadDetail(r.focused)
+    }
+    focusId.value = ''
     lastRefresh.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   } catch (e) { store.error(e) }
 }
-function onTaskFilter() {
-  if (taskPage.value === 1) loadTask()
-  else taskPage.value = 1
-}
-watch(taskPage, () => { loadTask() })
 
-/* 后端运行日志：app_data/logs 下按日分割的 .log 文本，服务端分页、时间倒序 */
-const runtimeLogs = ref<any[]>([])
-const runtimeLevel = ref(''), runtimeKeyword = ref('')
-const runtimeTotal = ref(0), runtimePage = ref(1)
-const expanded = ref('')
-
-async function loadRuntime() {
+async function loadDetail(id: string) {
+  if (details.value[id]) return
   try {
-    const q = encodeURIComponent(runtimeKeyword.value.trim())
-    const r = await api.get<any>(`/api/logs/runtime?page=${runtimePage.value}&size=${PAGE_SIZE}&level=${encodeURIComponent(runtimeLevel.value)}${q ? '&q=' + q : ''}`)
-    runtimeLogs.value = r.items || []
-    runtimeTotal.value = r.total || 0
-    lastRefresh.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    details.value[id] = await api.get<any>(`/api/logs/unified/detail?id=${encodeURIComponent(id)}`)
   } catch (e) { store.error(e) }
 }
-function onRuntimeSearch() {
+
+function onFilter() {
   window.clearTimeout(searchTimer)
   searchTimer = window.setTimeout(() => {
-    if (runtimePage.value === 1) loadRuntime()
-    else runtimePage.value = 1
+    if (page.value === 1) load()
+    else page.value = 1
   }, 300)
 }
-watch(runtimePage, () => { loadRuntime() })
+watch(page, () => { load() })
 
-function rowKey(l: any) { return `${l.file}:${l.line}` }
-function toggleDetail(l: any) {
+function rowKey(l: any) { return l.id }
+async function toggleDetail(l: any) {
   const k = rowKey(l)
   expanded.value = expanded.value === k ? '' : k
+  if (expanded.value) await loadDetail(k)
 }
 function levelClass(l: string) {
-  if (l === 'ERR' || l === 'CRT') return 'err'
-  if (l === 'WRN') return 'warn'
+  if (l === 'Critical') return 'crit'
+  if (l === 'Error') return 'err'
+  if (l === 'Warning') return 'warn'
   return 'ok'
 }
+function sourceClass(s: string) { return s === '任务日志' ? 'task' : 'runtime' }
 
-function load() { return tab.value === 'task' ? loadTask() : loadRuntime() }
-function switchTab(t: 'task' | 'runtime') {
-  if (tab.value === t) return
-  tab.value = t
-  load()
-}
 function restartTimer() {
   if (timer !== undefined) { window.clearInterval(timer); timer = undefined }
   if (autoRefresh.value) timer = window.setInterval(load, REFRESH_MS)
 }
 async function exportLogs() {
-  const res = await fetch('/api/logs/export', { credentials: 'same-origin' })
-  const blob = await res.blob()
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'task-logs.json'; a.click()
+  try {
+    const r = await api.get<any>('/api/logs/unified?page=1&size=100000')
+    const blob = new Blob([JSON.stringify(r.items || [], null, 2)], { type: 'application/json' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob); a.download = 'unified-logs.json'; a.click()
+  } catch (e) { store.error(e) }
+}
+function resetFilters() {
+  level.value = ''; category.value = ''; keyword.value = ''; dateFrom.value = ''; dateTo.value = ''
+  expanded.value = ''
+  if (page.value === 1) load()
+  else page.value = 1
 }
 onMounted(() => { load(); restartTimer() })
 onUnmounted(() => {
@@ -90,59 +112,48 @@ onUnmounted(() => {
 </script>
 <template>
   <div>
-    <h2 style="margin-top:0">日志与错误中心 <span class="small muted">P-12 / FR-12</span></h2>
-    <div class="tabs">
-      <div class="tab" :class="{ active: tab === 'task' }" @click="switchTab('task')">任务日志</div>
-      <div class="tab" :class="{ active: tab === 'runtime' }" @click="switchTab('runtime')">后端运行日志</div>
-    </div>
+    <h2 style="margin-top:0">日志中心 <span class="small muted">P-12 / FR-12 · 统一时序视图</span></h2>
     <div class="card">
-      <template v-if="tab === 'task'">
-        <div class="toolbar">
-          <select v-model="level" @change="onTaskFilter"><option value="">全部级别</option><option value="Info">Info</option><option value="Warning">Warning</option><option value="Error">Error</option><option value="Critical">Critical</option></select>
-          <select v-model="errorCode" @change="onTaskFilter"><option value="">全部错误分类</option><option value="E-NET">E-NET 网络</option><option value="E-AUTH">E-AUTH 凭据/授权</option><option value="E-RATE">E-RATE 限流</option><option value="E-FILE">E-FILE 文件权限</option><option value="E-VOLUME">E-VOLUME 卷</option><option value="E-SPACE">E-SPACE 空间</option><option value="E-LINKLIMIT">E-LINKLIMIT 链接数</option><option value="E-CONFLICT">E-CONFLICT 冲突</option><option value="E-PATH">E-PATH 路径</option><option value="E-INDEX">E-INDEX 索引</option></select>
-          <button class="btn" @click="loadTask">刷新</button>
-          <button class="btn" @click="exportLogs">导出日志</button>
-          <label class="small muted" style="display:flex;align-items:center;gap:5px"><input type="checkbox" v-model="autoRefresh" @change="restartTimer" /> 自动刷新（60 秒）</label>
-          <span class="small muted">按日志时间倒序，每页 {{ PAGE_SIZE }} 条。</span>
-        </div>
-        <div v-if="!logs.length" class="empty">暂无任务日志记录。</div>
-        <table v-else><thead><tr><th>时间</th><th>级别</th><th>任务</th><th>分类</th><th>消息</th><th>文件</th></tr></thead><tbody>
-          <tr v-for="l in logs" :key="l.id">
-            <td class="small">{{ l.created_at }}</td><td>{{ l.level }}</td><td class="path small">{{ l.task_id }}</td>
-            <td><span class="tag" :class="l.error_code ? 'err' : ''">{{ l.error_code || '—' }}</span></td>
-            <td class="small">{{ l.message }}</td><td class="path small">{{ l.file || '' }}</td>
+      <div class="toolbar" style="align-items:flex-end">
+        <label class="small muted">起始日期<input type="date" v-model="dateFrom" @change="onFilter" /></label>
+        <label class="small muted">截止日期<input type="date" v-model="dateTo" @change="onFilter" /></label>
+        <select v-model="level" @change="onFilter">
+          <option value="">全部级别</option>
+          <option v-for="l in LEVELS" :key="l.v" :value="l.v">{{ l.label }}</option>
+        </select>
+        <label class="small muted">分类（模糊）<input type="text" v-model="category" @input="onFilter" list="category-hints" placeholder="如 E-CONFLICT / MediaLib" style="min-width:150px" /></label>
+        <datalist id="category-hints"><option v-for="c in CATEGORY_HINTS" :key="c" :value="c" /></datalist>
+        <label class="small muted">错误信息概要<input type="text" v-model="keyword" @input="onFilter" placeholder="搜索消息内容" style="min-width:180px" /></label>
+        <button class="btn" @click="resetFilters">重置</button>
+        <button class="btn" @click="load">刷新</button>
+        <button class="btn" @click="exportLogs">导出</button>
+        <label class="small muted" style="display:flex;align-items:center;gap:5px"><input type="checkbox" v-model="autoRefresh" @change="restartTimer" /> 自动刷新（60 秒）</label>
+      </div>
+      <div class="small muted" style="margin-bottom:8px">按发生时间倒序，共 {{ total }} 条，每页 {{ PAGE_SIZE }} 条。点击条目展开完整详情。</div>
+      <div v-if="!logs.length" class="empty">暂无日志记录。</div>
+      <table v-else><thead><tr><th>发生时间</th><th>级别</th><th>任务</th><th>分类</th><th>错误信息概要</th></tr></thead><tbody>
+        <template v-for="l in logs" :key="rowKey(l)">
+          <tr :class="{ focused: l.focused }" style="cursor:pointer" @click="toggleDetail(l)">
+            <td class="small">{{ l.time }}</td>
+            <td><span class="tag" :class="levelClass(l.level)">{{ l.level }}</span></td>
+            <td class="small"><span class="tag" :class="sourceClass(l.source)">{{ l.source }}</span> {{ l.task || '—' }}</td>
+            <td class="small">{{ l.category || '—' }}</td>
+            <td class="small">{{ l.summary }}</td>
           </tr>
-        </tbody></table>
-        <Pager :total="taskTotal" v-model:page="taskPage" :page-size="PAGE_SIZE" />
-      </template>
-      <template v-else>
-        <div class="toolbar">
-          <select v-model="runtimeLevel" @change="onRuntimeSearch">
-            <option value="">全部级别</option><option value="DBG">DBG 调试</option><option value="INF">INF 信息</option>
-            <option value="WRN">WRN 警告</option><option value="ERR">ERR 错误</option><option value="CRT">CRT 严重</option>
-          </select>
-          <input type="text" v-model="runtimeKeyword" @input="onRuntimeSearch" placeholder="搜索消息、分类或异常堆栈" style="min-width:240px" />
-          <button class="btn" @click="loadRuntime">刷新</button>
-          <label class="small muted" style="display:flex;align-items:center;gap:5px"><input type="checkbox" v-model="autoRefresh" @change="restartTimer" /> 自动刷新（60 秒）</label>
-          <span class="small muted">读取 app_data/logs 下按日分割的后端运行日志；按时间倒序，每页 {{ PAGE_SIZE }} 条，点击行可展开异常堆栈。</span>
-        </div>
-        <div v-if="!runtimeLogs.length" class="empty">暂无运行日志记录。</div>
-        <table v-else><thead><tr><th>时间</th><th>级别</th><th>分类</th><th>消息</th><th>来源文件</th></tr></thead><tbody>
-          <template v-for="l in runtimeLogs" :key="rowKey(l)">
-            <tr style="cursor:pointer" @click="toggleDetail(l)">
-              <td class="small">{{ l.time }}</td>
-              <td><span class="tag" :class="levelClass(l.level)">{{ l.level }}</span></td>
-              <td class="small">{{ l.category }}</td>
-              <td class="small">{{ l.message }}</td>
-              <td class="small muted">{{ l.file }}:{{ l.line }}</td>
-            </tr>
-            <tr v-if="expanded === rowKey(l)">
-              <td colspan="5"><pre class="log-detail">{{ l.detail || '（该条日志无异常堆栈或续行）' }}</pre></td>
-            </tr>
-          </template>
-        </tbody></table>
-        <Pager :total="runtimeTotal" v-model:page="runtimePage" :page-size="PAGE_SIZE" />
-      </template>
+          <tr v-if="expanded === rowKey(l)">
+            <td colspan="5">
+              <div class="detail-box" v-if="details[rowKey(l)]">
+                <div class="kv" v-for="(val, key) in details[rowKey(l)].fields || {}" :key="String(key)">
+                  <div class="k">{{ key }}</div><div class="v path">{{ val === null || val === undefined ? '—' : val }}</div>
+                </div>
+                <pre v-if="details[rowKey(l)].detail" class="log-detail">{{ details[rowKey(l)].detail }}</pre>
+              </div>
+              <div v-else class="small muted">加载详情中…</div>
+            </td>
+          </tr>
+        </template>
+      </tbody></table>
+      <Pager :total="total" v-model:page="page" :page-size="PAGE_SIZE" />
       <div class="small muted" style="margin-top:8px" v-if="lastRefresh">最近刷新：{{ lastRefresh }}（本地时间）</div>
     </div>
   </div>
