@@ -184,7 +184,43 @@ public sealed class TmdbClient
             root.TryGetProperty("number_of_seasons", out var nse) ? nse.GetInt32() : (int?)null,
             episodes, cast, 95, root.GetRawText(),
             GetStr(root, searchType == "tv" ? "first_air_date" : "release_date"),
-            PosterUrl(GetStr(root, "poster_path")));
+            PosterUrl(GetStr(root, "poster_path")),
+            ExtractRegion(root), ExtractGenre(root, _cfg.Current.GenrePriority));
+    }
+
+    /// <summary>从详情 payload 取原产国（ISO 3166-1 alpha-2），取首个非空值；无则空串。</summary>
+    public static string ExtractRegion(JsonElement root)
+    {
+        if (!root.TryGetProperty("origin_country", out var oc) || oc.ValueKind != JsonValueKind.Array) return "";
+        foreach (var el in oc.EnumerateArray())
+        {
+            var code = el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(code)) return code.Trim().ToUpperInvariant();
+        }
+        return "";
+    }
+
+    /// <summary>
+    /// 从详情 payload 取主类型名：按配置 genrePriority（genre id 列表）优先命中，
+    /// 未配置或未命中则退回 TMDB 返回顺序的首项。仅取名称，不参与匹配判定。
+    /// </summary>
+    public static string ExtractGenre(JsonElement root, IEnumerable<string> priority)
+    {
+        if (!root.TryGetProperty("genres", out var gs) || gs.ValueKind != JsonValueKind.Array) return "";
+        var entries = new List<(string Id, string Name)>();
+        foreach (var g in gs.EnumerateArray())
+        {
+            var id = g.TryGetProperty("id", out var idEl) ? idEl.ToString() : "";
+            var name = GetStr(g, "name");
+            if (!string.IsNullOrWhiteSpace(name)) entries.Add((id, name));
+        }
+        if (entries.Count == 0) return "";
+        foreach (var wanted in priority)
+        {
+            var hit = entries.FirstOrDefault(e => string.Equals(e.Id, wanted, StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrEmpty(hit.Name)) return hit.Name;
+        }
+        return entries[0].Name;
     }
 
     public static string GetStr(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

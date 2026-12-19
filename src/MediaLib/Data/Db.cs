@@ -70,6 +70,22 @@ public sealed class Db
                 await alter.ExecuteNonQueryAsync();
             }
         }
+        // 目录层级要素升级：works 补 region/genre/category 三列（新库已由 Schema.Sql 建出）
+        foreach (var column in new[] { ("region", "TEXT"), ("genre", "TEXT"), ("category", "TEXT") })
+        {
+            using var info = c.CreateCommand();
+            info.CommandText = "PRAGMA table_info(works)";
+            using var reader = await info.ExecuteReaderAsync();
+            var exists = false;
+            while (await reader.ReadAsync())
+                if (string.Equals(reader["name"] as string, column.Item1, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+            if (!exists)
+            {
+                using var alter = c.CreateCommand();
+                alter.CommandText = $"ALTER TABLE works ADD COLUMN {column.Item1} {column.Item2} NOT NULL DEFAULT ''";
+                await alter.ExecuteNonQueryAsync();
+            }
+        }
         // 流程节点升级：新增 flow_stage 列（节点唯一真相源：Pending/Confirmed/Organized/Skipped，三段式）
         using (var info = c.CreateCommand())
         {
@@ -306,6 +322,9 @@ CREATE TABLE IF NOT EXISTS works (
  external_id TEXT,
  fetched_at TEXT,
  protected_fields TEXT,
+ region TEXT NOT NULL DEFAULT '',
+ genre TEXT NOT NULL DEFAULT '',
+ category TEXT NOT NULL DEFAULT '',
  UNIQUE(source, external_id)
 );
 CREATE INDEX IF NOT EXISTS ix_works_title ON works(title);

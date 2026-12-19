@@ -28,19 +28,28 @@ public sealed class CatalogService
         var aliases = JsonSerializer.Serialize(new[] { rec.OriginalTitle }.Where(s => !string.IsNullOrWhiteSpace(s)).ToArray());
         var existing = await _db.FirstCoreAsync(c, tx, "SELECT id,protected_fields FROM works WHERE source=$p0 AND external_id=$p1", rec.Source, rec.ExternalId);
         long workId;
+        var workType = DetermineWorkType(rec);
+        var category = DetermineCategory(workType);
         if (existing != null)
         {
             workId = Convert.ToInt64(existing["id"]);
             if (!string.IsNullOrWhiteSpace(rec.ReleaseDate))
                 await _db.ExecuteCoreAsync(c, tx, "UPDATE works SET release_date=$p0 WHERE id=$p1 AND (release_date IS NULL OR release_date='')",
                     NormalizeDate(rec.ReleaseDate), workId);
+            // 存量作品回填目录层级要素：仅补空值，不覆盖人工编辑
+            await _db.ExecuteCoreAsync(c, tx, @"UPDATE works SET
+                region=CASE WHEN COALESCE(region,'')='' THEN $p0 ELSE region END,
+                genre=CASE WHEN COALESCE(genre,'')='' THEN $p1 ELSE genre END,
+                category=CASE WHEN COALESCE(category,'')='' THEN $p2 ELSE category END
+                WHERE id=$p3", rec.Region ?? "", rec.Genre ?? "", category, workId);
         }
         else
         {
-            workId = Convert.ToInt64(await _db.ScalarCoreAsync(c, tx, @"INSERT INTO works(title,original_title,aliases,type,year,release_date,overview,episode_count,season_count,source,external_id,fetched_at,protected_fields)
-              VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10,$p11,$p12) RETURNING id",
-              rec.Title, rec.OriginalTitle, aliases, DetermineWorkType(rec),
-              rec.Year, NormalizeDate(rec.ReleaseDate), rec.Overview, rec.EpisodeCount, rec.SeasonCount, rec.Source, rec.ExternalId, now, protectedFields ? "[\"title\",\"overview\"]" : null));
+            workId = Convert.ToInt64(await _db.ScalarCoreAsync(c, tx, @"INSERT INTO works(title,original_title,aliases,type,year,release_date,overview,episode_count,season_count,source,external_id,fetched_at,protected_fields,region,genre,category)
+              VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9,$p10,$p11,$p12,$p13,$p14,$p15) RETURNING id",
+              rec.Title, rec.OriginalTitle, aliases, workType,
+              rec.Year, NormalizeDate(rec.ReleaseDate), rec.Overview, rec.EpisodeCount, rec.SeasonCount, rec.Source, rec.ExternalId, now, protectedFields ? "[\"title\",\"overview\"]" : null,
+              rec.Region ?? "", rec.Genre ?? "", category));
         }
         foreach (var ep in rec.Episodes.Take(500))
         {
@@ -61,6 +70,9 @@ public sealed class CatalogService
         await _db.ExecuteCoreAsync(c, tx, "UPDATE media_files SET match_state='Confirmed',updated_at=$p0 WHERE id=$p1", now, mediaFileId);
         return workId;
     }
+
+    /// <summary>大类别派生：movie→电影，其余（tv/anime）→剧集。媒体库仅覆盖影视，不接入音乐类别。</summary>
+    private static string DetermineCategory(string workType) => workType == "movie" ? "电影" : "剧集";
 
     /// <summary>作品类型优先取候选的媒体类别前缀（movie:/tv:），兼容历史数据的启发式回退。</summary>
     private static string DetermineWorkType(CandidateRecord rec)

@@ -64,7 +64,9 @@ public sealed record CandidateRecord(
     double Confidence,
     string Payload,
     string ReleaseDate = null,
-    string PosterUrl = null);
+    string PosterUrl = null,
+    string Region = null,
+    string Genre = null);
 
 public sealed record EpisodeRecord(int? Season, double? Episode, string Title, string Overview, string ExternalId);
 public sealed record PersonRecord(string Name, string Character, string ExternalId);
