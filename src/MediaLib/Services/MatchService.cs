@@ -109,8 +109,11 @@ public sealed class MatchService
             }
             catch (AppException) { }
         }
-        // 简介不足 4 个字符的结果视为无效，不入库也不返回（两个来源统一过滤）。
-        candidates = candidates.Where(c => (c.Overview ?? "").Trim().Length >= 4).ToList();
+        // 放宽简介过滤：简介是加分项而非必需项。冷门番/短番/剧场版常在两个数据源都没有简介
+        // （如 Chikuwa Wars / ちくわ戦記），旧逻辑简介不足 4 字符即整条丢弃，导致有标题、有外部 ID、
+        // 有 poster 的有效候选被清空，表现为「检索不到任何作品」。现在仅丢弃既无简介、又无可用标题的
+        // 空壳结果；有标题（>=2 字符）即保留，简介缺失不再成为否决条件。
+        candidates = candidates.Where(IsUsableCandidate).ToList();
         foreach (var rec in candidates)
         {
             await _db.ExecuteAsync(@"INSERT INTO match_records(media_file_id,source,external_id,confidence,payload,fetched_at,state)
@@ -325,4 +328,16 @@ public sealed class MatchService
     }
 
     private static string Truncate(string s, int max) => string.IsNullOrEmpty(s) ? "" : s.Length <= max ? s : s[..max] + "…";
+
+    /// <summary>
+    /// 候选可用性判定：简介不再作为否决条件。只要标题可用（>=2 字符）或简介充足（>=4 字符）即保留。
+    /// 仅丢弃既无标题、又无简介的空壳结果，避免把无信息条目写入候选表。
+    /// </summary>
+    internal static bool IsUsableCandidate(CandidateRecord c)
+    {
+        if (c == null) return false;
+        var title = (c.Title ?? "").Trim();
+        var overview = (c.Overview ?? "").Trim();
+        return title.Length >= 2 || overview.Length >= 4;
+    }
 }
