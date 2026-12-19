@@ -1,0 +1,29 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.37（AniDB 短名匹配与哈希候选剔除版）
+发布日期    : 2026-12-19
+交付包      : MediaLib-发布包-V1.0.37.zip / MediaLib-源码包-V1.0.37.zip
+对应说明    : docs/release-notes/V1.0.37.txt
+
+一、新增
+- AniDB 标题匹配新增「短名 → 官方全称」的词边界前缀推断：此前标题转储只做去空格全等匹配，文件里的简称（如 Chikuwa Senki）匹配不到官方全称（Chikuwa Senki: Ore no Kawaii de Chikyuu Shinryaku）。现在全等优先，其次按词边界前缀匹配（规范化后 >=4 字符才允许推断，避免 One 误命中 OnePieceFan），并读取转储 type 字段按 primary/official > shorttitle > synonym 排序，同一作品多条命中只保留最优先一条。
+- 前缀推断命中置信度压到 80（全等仍 90，TMDB 精确 90 / 模糊 55~90），避免推断结果挤到精确结果前面。
+
+二、修复
+- 修复发布组把文件哈希放进方括号时被当成检索片名的问题：如 [Gecko] Chikuwa Senki S01E01 ... [EBB2E5AE].mkv 的 EBB2E5AE 此前作为第二个检索词提交 TMDB/AniDB，白白消耗 AniDB 的 2 秒/次限流配额。现在 8/16/32 位纯十六进制标签一律不作为检索候选，配置规则与内置解析两条路径统一生效。
+
+三、变更
+- AnidbClient 标题匹配逻辑抽为纯函数 MatchTitles/NormalizeTitle/HasBoundaryPrefix，便于隔离验证；FindAidsAsync 改为 FindMatchesAsync 返回是否全等命中。MatchService 检索编排与候选过滤（V1.0.36 的 IsUsableCandidate）不变。
+- 本次纯后端变更，前端资源与 V1.0.35/V1.0.36 相同（入口 index-CsfiX9iS.js），6 个部署脚本无改动，端口仍为 http://0.0.0.0:5080，认证/权限模型与配置项 key 无变化。
+
+四、升级注意事项
+- 本次无数据库 schema 变更、无前端资源变化、无新增配置项，旧库与现有配置可直接沿用；app_data（数据库/密钥/日志/凭据）不得删除。
+- 升级前先彻底停止旧服务/进程（确认无 MediaLib.exe、Windows 服务已停止），再解压覆盖；生产禁止单独替换 DLL 热修复，须整包升级。部署依赖不变（.NET 10 ASP.NET Core Runtime 主服务 + .NET 10 Windows Desktop Runtime 托盘）。
+- 说明：AniDB 标题转储（anime-titles.dat）并未收录所有作品；未收录的作品（如 Chikuwa Senki 对应的ちくわ戦記）无法通过 AniDB 检索，仍以 TMDB 为准（V1.0.36 起已能返回无简介作品）。本次修的是「AniDB 已收录但简称匹配不到全称」的通用问题。
+
+五、验证记录
+- 后端 dotnet build -t:Rebuild -c Release 0 警告 0 错误（禁用 SourceLink/SCM 查询规避本地 SHA-256 仓库哈希校验），强制全量重编译后 DLL 哈希变化并确认新符号入 DLL。
+- 隔离控制台项目反射直调真实 MatchTitles/NormalizeTitle，19 条断言全过：规范化（大小写/空格/标点/CJK）、短名前缀命中官方全称、全等优先、同 aid 去重、type 优先级、短词不做前缀推断、词边界防误命中（One/OnePieceFan）、连字符差异、真实转储回归（Chikuwa 无命中、Puniru Is 前缀命中、aid 去重）、真实文件名解析候选剔除哈希 EBB2E5AE。
+- 验证过程中发现并修正 HasBoundaryPrefix 初版仅比长度未比字符内容的缺陷（真转储断言暴露），改为逐字符比较后全过。
+- 前端资源与 V1.0.36 一致，wwwroot 从干净 dist 重建并逐文件校验 .br/.gz 与 index.html 引用一致。
+- 生产 5080 全程未升级、未触碰；验证在源码与隔离临时项目中完成，测试库与临时文件已清理。

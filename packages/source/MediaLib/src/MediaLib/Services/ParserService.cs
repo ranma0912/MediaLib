@@ -26,6 +26,9 @@ public sealed class ParserService
     // 季标记：S2 / S02 / Season 2（大小写不敏感）。同一正则用于配置规则命中后的片名清理与内置兜底解析。
     private static readonly Regex BracketSeason = new(@"(?<!\d)(?:S|Season\s*)(?<s>\d{1,2})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex PureNumber = new(@"^" + Ep + @"$", RegexOptions.Compiled);
+    // 发布组常把文件哈希放进方括号（如 [Gecko] ... [EBB2E5AE]），此前会被当成第二个检索片名，
+    // 拿去 TMDB/AniDB 乱搜并消耗 AniDB 的 2 秒/次配额。8/16/32 位纯十六进制一律不作为候选。
+    private static readonly Regex HashTag = new(@"^(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{16}|[0-9A-Fa-f]{32})$", RegexOptions.Compiled);
     // 技术标签后紧跟的发布组后缀，如 AAC-LeagueWEB / H264-Group：去掉 "-组名" 部分，避免污染片名
     private static readonly Regex ReleaseSuffix = new(@"(?:2160p|1080p|720p|480p|4K|WEB-DL|WEBRip|BDRip|BluRay|DVDRip|REMUX|H264|H265|x264|x265|HEVC|AAC|FLAC|AC3|EAC3|DDP|10bit)-(?<g>[A-Za-z][A-Za-z0-9]*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
@@ -235,7 +238,7 @@ public sealed class ParserService
     private static void AddCandidate(List<string> candidates, string value)
     {
         value = Clean(value);
-        if (value.Length >= 2 && !candidates.Contains(value, StringComparer.OrdinalIgnoreCase)) candidates.Add(value);
+        if (value.Length >= 2 && !HashTag.IsMatch(value) && !candidates.Contains(value, StringComparer.OrdinalIgnoreCase)) candidates.Add(value);
     }
 
     private static string DetermineType(string name, double? episode, int? year) =>
