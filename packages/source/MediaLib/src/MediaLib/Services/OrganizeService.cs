@@ -94,27 +94,35 @@ public sealed class OrganizeService
                 if (stageRow == null || (stageRow["flow_stage"] as string ?? FlowService.Pending) != FlowService.Confirmed)
                     throw new AppException("E-STAGE", "文件节点已变更，跳过整理");
 
-                // 执行前复查目标占用：外部占用则跳过，绝不覆盖
-                if (File.Exists(d.TargetPath)) throw new AppException("E-CONFLICT", "目标在执行前被外部占用，已跳过");
-                // 自触发抑制：覆盖物理动作涉及的源与目标路径（Move 会删除源、创建目标）
-                _suppress.Suppress(new[] { d.SourcePath, d.TargetPath });
+                // 执行前复查目标占用：按冲突策略决定跳过/覆盖/改名（规划后可能被外部写入）。
+                var conflictPolicy = _cfg.Current.Str("strategy.conflictPolicy", "Skip");
+                var decision = FileSystemOps.Decide(d.TargetPath, conflictPolicy, d.SkipAsOrganized);
+                var finalTarget = decision.Target;
+                // 自触发抑制：覆盖物理动作涉及的源与目标路径（Move 会删除源、创建目标；Rename/Overwrite 会改写目标）
+                _suppress.Suppress(new[] { d.SourcePath, finalTarget });
 
-                switch (d.OpType)
+                if (!decision.Skip)
                 {
-                    case "Copy": FileSystemOps.Copy(d.SourcePath, d.TargetPath); break;
-                    case "HardLink": FileSystemOps.CreateHardLink(d.SourcePath, d.TargetPath); break;
-                    default: FileSystemOps.Move(d.SourcePath, d.TargetPath); break;
+                    switch (d.OpType)
+                    {
+                        case "Copy": FileSystemOps.Copy(d.SourcePath, finalTarget, decision.Overwrite); break;
+                        case "HardLink": FileSystemOps.CreateHardLink(d.SourcePath, finalTarget, decision.Overwrite); break;
+                        default: FileSystemOps.Move(d.SourcePath, finalTarget, decision.Overwrite); break;
+                    }
                 }
-                // 节点守卫推进：Confirmed → Organized（与物理整理成功同事务语义）
+                // 节点守卫推进：Confirmed → Organized（与物理落盘成功同事务语义；Skip 视为已整理同样推进）
                 var n = await _db.ExecuteAsync(
                     "UPDATE media_files SET organize_state='Organized',flow_stage='Organized',updated_at=$p0 WHERE id=$p1 AND flow_stage='Confirmed'",
                     Db.NowText(), d.FileId);
-                if (n <= 0) throw new AppException("E-STAGE", "物理已落盘但节点并发变更，请人工核对");
+                if (n <= 0) throw new AppException("E-STAGE", "落盘成功后节点并发变更，请人工核对");
                 await _catalog.RefreshFtsAsync(new[] { d.FileId });
                 report.Organized++;
+                if (decision.Skip) report.SkippedAsOrganized++;
                 report.OrganizedFiles.Add(new
                 {
-                    planId = 0L, fileId = d.FileId, before = d.SourcePath, after = d.TargetPath, opType = d.OpType
+                    planId = 0L, fileId = d.FileId, before = d.SourcePath, after = finalTarget,
+                    opType = decision.Skip ? "Skip" : d.OpType, target = finalTarget,
+                    renamedFrom = d.RenamedFrom, skippedAsOrganized = decision.Skip
                 });
             }
             catch (Exception ex)

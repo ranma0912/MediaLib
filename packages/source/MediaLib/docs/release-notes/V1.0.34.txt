@@ -1,0 +1,39 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.34（冲突处理策略落地版）
+发布日期    : 2026-12-19
+交付包      : MediaLib-发布包-V1.0.34.zip / MediaLib-源码包-V1.0.34.zip
+对应说明    : docs/release-notes/V1.0.34.txt
+
+一、新增
+- 冲突处理策略 strategy.conflictPolicy 真正接入整理链路：此前该项仅在配置定义、校验与前端下拉中存在，后端整理代码从未读取，目标路径一旦存在一律判冲突退回待确认列表。本版起 Skip / Overwrite / Rename 三种策略按整理策略（HardLink / Copy / Move）实际生效。
+- 新增自动重命名能力：Rename 策略下目标被占用时生成 name_1.ext / name_2.ext … 形式的可用路径，同时排除磁盘已存在文件与本批次已规划目标，避免同批次互相覆盖。
+- 整理报告新增 SkippedAsOrganized 计数（Organized 的子集）与执行记录中的实际落盘路径、renamedFrom、skippedAsOrganized 字段，便于区分「物理落盘」与「按 Skip 视为已整理」以及审计改名轨迹。
+
+二、修复
+- 修复冲突处理策略配置无效：选取 Overwrite 或 Rename 后，目标文件已存在仍报 E-CONFLICT 并退回待确认，无法覆盖或改名落盘。本版按策略执行：Overwrite 覆盖/重建目标，Rename 改名后落盘，Skip 跳过物理操作并视为已整理。
+- 修复同批次目标路径重复一律判冲突的问题：规划期不再对重复目标直接抛 E-CONFLICT，而是按冲突策略处理（Overwrite 允许收敛覆盖、Rename 逐个改名、Skip 视为已整理）。
+- 修复执行前复查目标占用时「绝不覆盖」的硬拦截：改为按策略决策，规划后到执行间目标被外部写入也能按 Skip/Overwrite/Rename 正确处理。
+- 修复 HardLink 策略下 overwrite 无法覆盖已存在链接：CreateHardLinkW 本身不支持覆盖，本版先删除已存在的目标链接再重建，实现与 Copy/Move「直接覆盖」一致的物理语义。
+
+三、变更
+- 冲突策略 × 整理策略行为矩阵：
+  HardLink：Overwrite=删除已存在 link 后重建；Skip=跳过物理操作、视为已整理、源文件保留；Rename=自动改名后建 link。
+  Copy：Overwrite=直接覆盖目标文件；Skip/Rename 与 HardLink 一致。
+  Move：各冲突策略操作与 Copy 一致（Overwrite 直接覆盖、Skip 视为已整理、Rename 改名后移动）。
+- 两条整理链路统一接入：主链路 OrganizeService（手动整理 / 自动匹配 / 同名合并）与旧链路 ReorganizeService 的批次执行均使用同一套执行期决策，行为一致。
+- 底层文件系统封装 FileSystemOps 的 Move / Copy / CreateHardLink 增加 overwrite 参数；新增 NextAvailableName（自动改名）与 Decide（执行期冲突决策）。
+- 本次不涉及数据库 schema、认证/权限模型、配置项 key 与 6 个部署脚本；端口仍为 http://0.0.0.0:5080；前端未改动。
+
+四、升级注意事项
+- 本次为纯后端变更，前端资源与 V1.0.33 相同；无需重新打开浏览器加载新 JS chunk。
+- 行为变化：升级后 Overwrite / Rename 策略会真实覆盖或改名目标文件；Overwrite 会覆盖目标路径上已存在的文件，Rename 会生成 name_N.ext 新文件。请确认策略配置（strategy.conflictPolicy）与整理策略（strategy.default）符合预期后再批量整理。
+- Skip 策略下目标已存在的文件不再退回待确认列表，而是直接标记为已整理（源文件保留原位）；如需重新处理，请到文件清单页定位。
+- 升级前先彻底停止旧服务/进程（确认无 MediaLib.exe、Windows 服务已停止），再解压覆盖；否则 Windows 文件锁定会导致主 DLL 未替换。解压后核对 VERSION.txt 一致，app_data（数据库/密钥/日志/凭据）不得删除。
+- 生产环境禁止单独替换 DLL 热修复，须整包升级；部署方式与依赖不变（.NET 10 ASP.NET Core Runtime 主服务 + .NET 10 Windows Desktop Runtime 托盘）。
+
+五、验证记录
+- 后端 dotnet build -c Release 0 警告 0 错误（禁用 SourceLink/SCM 查询规避本地 SHA-256 仓库哈希校验）；强制全量 Rebuild 后 DLL 哈希变化并确认新代码字符串入 DLL。
+- 隔离控制台项目引用源码真调 FileSystemOps / Decide，15 条断言全过：Decide 决策表（Skip/Overwrite/Rename/plannedSkip/空闲目标）、name_1/name_3 自动改名与批次去重、Copy/Move/HardLink 三策略覆盖与未覆盖时的 E-CONFLICT、硬链接真实性（改源即改目标、overwrite 后旧源不变）。
+- 前端沿用 V1.0.33 资源（index-BFyQJPsY.js），wwwroot 从干净 dist 全量重建五处并校验 .br/.gz 与引用一致。
+- 生产 5080 全程未升级、未触碰；验证在源码与隔离临时项目中完成，构建产物在打包前已从干净 dist 重建。
