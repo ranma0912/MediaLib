@@ -1,12 +1,21 @@
 MediaLib 发布包版本标记
 ========================
-版本      : V1.0.38 (目录层级要素与 Fluid 条件模板版)
+版本      : V1.0.39 (已整理清单与重整理版)
 构建日期  : 2026-12-20
 目标框架  : .NET 10 ASP.NET Core Runtime (框架依赖部署)
-版本说明  : docs/release-notes/V1.0.38.txt（历史版本见同目录）
-包文件名  : MediaLib-发布包-V1.0.38.zip / MediaLib-源码包-V1.0.38.zip
+版本说明  : docs/release-notes/V1.0.39.txt（历史版本见同目录）
+包文件名  : MediaLib-发布包-V1.0.39.zip / MediaLib-源码包-V1.0.39.zip
 
 本版新增/修复:
+  V1.0.39: 匹配页新增「已整理列表」(GET /api/matches/organized，需 view)：列出来源文件/落盘路径/作品/
+           整理方式/落盘时间，支持搜索、每页30行分页与勾选；新增「重整理」(POST /api/organize/reassign，
+           需 match+organize 双权限，异步入队)：为所选文件统一重新指定作品，按新作品重新渲染目标并落盘。
+           重整理物理来源是上次落盘文件而非扫描源、强制 Move 不复制副本，新目标=当前路径时只改元数据，
+           每个文件仍按自身原始文件名解析季/集/技术标签，失败恢复原作品关联与已整理状态不退回待确认。
+           media_files 新增 organized_at/organize_target/organize_op 三列(旧库幂等 ALTER + 历史批次快照回填)，
+           OrganizeService 与旧链路 ReorganizeService 落盘成功写入三列。修复实时监视绕过 scan.excludePatterns：
+           监视入库前套用同一 PathUtil.IsExcluded 闸口，命中规则不登记/不自动匹配并留痕，配置热加载不追溯。
+           待确认搜索占位文案改为「搜索文件名（也可作品名）」。前端入口 index-ColzCUIi.js。6 个部署脚本无改动。
   V1.0.38: 命名模板新增 {category}/{region}/{genre} 三变量（大类别/地区/主类型，主类型按 template.genrePriority 取首个命中），works 表加 region/genre/category 三列并启动迁移从缓存详情回填存量；引入 Fluid.Core 3.0.1 支持 Liquid 条件模板（{% if %} 等），旧 {var} 写法自动兼容；目录层级限制相对整理根目录最多三层（静态+渲染双校验）。前端同步更新，6 个部署脚本无改动。
   V1.0.37: AniDB 标题匹配从去空格全等改为全等优先+短名词边界前缀推断（规范化>=4字符，按 type 排序 primary/official>short>synonym、同 aid 去重），前缀命中置信度降到 80；修复发布组方括号里的文件哈希（8/16/32 位纯十六进制，如 EBB2E5AE）被当成检索片名白耗 AniDB 配额。纯后端变更，前端与 V1.0.36 一致，6 个部署脚本无改动。
   V1.0.36: 修复冷门番/短番/剧场版因数据源无简介而检索不到任何作品的问题。此前检索候选简介不足4 字符即整条丢弃，导致有标题、有外部 ID、有封面的有效候选被清空（如 Chikuwa Senki 对应 TMDB Chikuwa Wars / ちくわ戦記，Overview 为空）。简介从否决条件降为加分项：标题>=2 字符或简介>=4 字符即保留，仅丢弃既无标题又无简介的空壳结果。纯后端变更，前端与 V1.0.35 一致，6 个部署脚本无改动。
@@ -167,9 +176,13 @@ MediaLib 发布包版本标记
   V1.0.4 : 文件清单自动刷新、忽略候选移除、设置项中文化、用户改密与保存按钮
   V1.0.3 : 首次登录停留在登录页、TMDB 配置热重载崩溃
 
-DLL 校验: MediaLib.dll  SHA256=f9658fd2c9a9cd89c6510c0037a228965e00b3665860581809ce1d44118af3b4
+DLL 校验: MediaLib.dll  SHA256=5541fe53e6b593630ddf721ea80e6b7e170d355e2fc62bd25305bc56e09fd2a3
 
 升级提醒:
+  V1.0.39 含数据库 schema 变更：media_files 新增三列，旧库首次启动自动 ALTER 迁移并从历史批次快照回填，
+           app_data 不得删；含前后端变化，更新后关闭浏览器标签页重新打开加载新 chunk，否则已整理列表不显示。
+           重整理不可撤销且真实移动文件(强制 Move)，执行前确认目标根/模板/冲突策略；Skip 类无落盘文件不可重整理。
+           生产禁止单独替换 DLL 热修复，须整包升级。
   V1.0.38 works 表新增三列，旧库首次启动自动 ALTER 迁移并从缓存详情回填，app_data 不得删；默认模板未改、现有配置兼容，新变量与 Liquid 语法可选使用。生产禁止单独替换 DLL 热修复，须整包升级。
   V1.0.37 无数据库 schema 变更、无前端资源变化，旧库与现有配置可直接沿用，app_data 不得删。生产禁止单独替换 DLL 热修复，须整包升级。AniDB 标题转储未收录的作品（如 Chikuwa Senki）仍以 TMDB 为准，本次修的是已收录作品的简称匹配全称问题。
   V1.0.36 无数据库 schema 变更、无前端资源变化，旧库与现有配置可直接沿用，app_data 不得删。生产禁止单独替换 DLL 热修复，须整包升级。已知限制：AniDB 标题仍为去空格全等匹配，短名匹配不到官方全称，但本次放宽后 TMDB 侧已能返回该作品，不影响能否检索到。

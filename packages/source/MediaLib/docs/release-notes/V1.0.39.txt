@@ -1,0 +1,33 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.39（已整理清单与重整理版）
+发布日期    : 2026-12-20
+交付包      : MediaLib-发布包-V1.0.39.zip / MediaLib-源码包-V1.0.39.zip
+对应说明    : docs/release-notes/V1.0.39.txt
+
+一、新增
+- 匹配页新增「已整理列表」：列出全部已落盘文件，逐行显示 来源文件（扫描登记的原始路径）、落盘路径（上次整理的实际目标）、作品、整理方式（Copy / HardLink / Move / Skip）、落盘时间；支持按来源/落盘路径/作品名/整理方式/时间搜索、每页 30 行分页、勾选。后端新增 GET /api/matches/organized（需 view 权限）。
+- 已整理列表新增「重整理」：勾选一个或多个已落盘文件后，复用现有候选检索界面重新指定作品（可按片名重查、编辑发行片名），确认后统一为所选文件指定同一作品并按新作品信息重新渲染目标路径、重新落盘。后端新增 POST /api/organize/reassign（需 match + organize 双权限，异步入队+进度跟踪）。
+- 重整理语义：物理来源是上次落盘文件而非扫描源路径，强制 Move（不复制副本）；新目标与当前落盘路径一致时只更新作品信息、不移动文件；目标占用按已配置的冲突策略处理；每个文件仍按自身原始文件名解析季/集/Part/技术标签。失败时恢复原作品关联与已整理状态，不把文件退回待确认。
+- 数据库 media_files 新增三列 organized_at / organize_target / organize_op（落盘时间/落盘路径/整理方式），新库建表带列、旧库幂等 ALTER 迁移，并从历史 operation_batches 快照回填近似值。整理服务（OrganizeService 与旧链路 ReorganizeService）落盘成功时写入这三列，供已整理列表展示与重整理取源。
+
+二、修复
+- 实时监视未套用文件排除规则：此前 scan.excludePatterns 只在主动扫描入库前生效，实时监视登记的文件绕过该规则仍会入库并进入自动匹配。本次让监视链路在登记前用同一道 PathUtil.IsExcluded 闸口拦截，命中排除规则的文件不登记、不进自动匹配，并在监视事件结果留痕「被排除规则跳过」。配置热加载：每次入队执行时读当前配置，改规则后新事件立即生效，不追溯已入库记录。
+
+三、变更
+- 待确认列表搜索占位文案改为「搜索文件名（也可作品名）」，明确文件名搜索可用；搜索仍按文件名（path）与作品名（hit_title）双条件本地过滤。
+- 前端入口 index-ColzCUIi.js、Matches-CkvIttaU.js（原 index-CFXwNcGV.js / Matches-DMzA4pQo.js）；6 个部署脚本无改动，端口仍为 http://0.0.0.0:5080，认证/权限模型与原有配置项 key 无变化。
+- 新增服务 ReassignOrganizeService（重整理编排）；PlanService.PrepareTargetsAsync 增加可选物理来源覆盖参数 sourceOverrides，普通整理链路行为不变。
+
+四、升级注意事项
+- 本次有数据库 schema 变更：media_files 新增三列，旧库首次启动自动 ALTER 迁移并从历史批次快照回填，app_data（数据库/密钥/日志/凭据）不得删除。
+- 含前后端变化：更新后请关闭浏览器标签页重新打开，以加载新的 JS chunk；旧页面残留会导致已整理列表与重整理按钮不显示。
+- 重整理不可撤销且会真实移动文件（强制 Move），执行前请确认目标根/命名模板/冲突策略配置符合预期；新目标与当前路径相同只改元数据。Skip 类文件（目标已存在、未真实落盘）没有实际落盘文件，重整理会提示文件不存在。
+- 批量重整理是「所选文件统一指定同一作品」；如需按不同作品分别整理，请逐批操作。
+- 升级前先彻底停止旧服务/进程（确认无 MediaLib.exe、Windows 服务已停止），再解压覆盖；生产禁止单独替换 DLL 热修复，须整包升级。部署依赖不变（.NET 10 ASP.NET Core Runtime 主服务 + .NET 10 Windows Desktop Runtime 托盘）。
+
+五、验证记录
+- 后端 dotnet build -t:Rebuild -c Release 0 警告 0 错误（禁用 SourceLink/SCM 查询规避本地 SHA-256 仓库哈希校验），DLL SHA256=5541fe53e6b593630ddf721ea80e6b7e170d355e2fc62bd25305bc56e09fd2a3；双编码扫描确认 organized_at / organize_target / organize_op / ReassignOrganizeService / reorganize-existing / PhysicalSourcePath / IsExcluded 及中文提示串均在 DLL 中。
+- 前端 npm run build 通过，dist 22 文件（assets 20 + index.html + bw.ico）、入口 index-ColzCUIi.js，无旧 chunk 残留。
+- 8050 隔离实例启动正常，新三列已创建，匿名访问 /api/matches/organized 返回 401（权限生效）；实例与临时库已清理，8050 空闲。
+- 生产 5080 全程未升级、未触碰；验证在源码与隔离临时实例中完成，临时文件已清理。

@@ -107,6 +107,7 @@ builder.Services.AddSingleton<PlanService>();
 builder.Services.AddSingleton<SuppressRegistry>();
 builder.Services.AddSingleton<OrganizeService>();
 builder.Services.AddSingleton<ConfirmOrganizeFlow>();
+builder.Services.AddSingleton<ReassignOrganizeService>();
 builder.Services.AddSingleton<ReorganizeService>();
 builder.Services.AddSingleton<MaintenanceService>();
 builder.Services.AddSingleton<PosterBackfillService>();

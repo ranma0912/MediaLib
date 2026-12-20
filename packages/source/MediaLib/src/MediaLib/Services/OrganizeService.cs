@@ -29,11 +29,14 @@ public sealed class OrganizeService
     /// 每条执行前复查目标未被外部占用，绝不覆盖；失败单条隔离；仅物理落盘成功的文件进入「已整理」。
     /// </summary>
     public async Task<AutoOrganizeReport> OrganizeDirectAsync(
-        List<long> fileIds, string strategy, string trigger, string user, ITaskContext ctx, CancellationToken ct)
+        List<long> fileIds, string strategy, string trigger, string user, ITaskContext ctx, CancellationToken ct,
+        IReadOnlyDictionary<long, string> sourceOverrides = null, Func<long, Task> revertOverride = null)
     {
         var report = new AutoOrganizeReport();
         if (fileIds == null || fileIds.Count == 0) return report;
         var distinct = fileIds.Distinct().ToList();
+        Task RevertAsync(long id, string reason) => revertOverride != null
+            ? revertOverride(id) : RevertToPendingAsync(id, reason);
 
         // 按作品类型分组选命名模板：与全自动链路保持一致，避免手动整理需要用户再选模板。
         // 分块查询规避 SQLite 参数数量上限（每块 500）。
@@ -52,13 +55,13 @@ public sealed class OrganizeService
 
         var drafts = new List<PlanDraft>();
         foreach (var g in distinct.GroupBy(id => typeByFile.TryGetValue(id, out var t) ? t : "series"))
-            drafts.AddRange(await _plans.PrepareTargetsAsync(g.ToList(), strategy, g.Key, ct));
+            drafts.AddRange(await _plans.PrepareTargetsAsync(g.ToList(), strategy, g.Key, ct, sourceOverrides));
 
         report.PlanConflicts = drafts.Count(d => d.Conflict);
         var now = Db.NowText();
         var snapshot = drafts.Where(d => !d.Conflict).Select(d => new
         {
-            planId = 0L, mediaFileId = d.FileId, before = d.SourcePath, after = d.TargetPath, opType = d.OpType
+            planId = 0L, mediaFileId = d.FileId, before = d.PhysicalSourcePath, after = d.TargetPath, opType = d.OpType
         }).ToList();
 
         // 批次记录仅作审计/历史路径恢复依据（不可撤销）：取消预演与批次确认后不再产生 Draft 预演集合。
@@ -69,7 +72,7 @@ public sealed class OrganizeService
 
         // 路径冲突的文件同样属于整理异常：退回待确认，不滞留在待整理列表
         foreach (var conflict in drafts.Where(d => d.Conflict))
-            await RevertToPendingAsync(conflict.FileId, (string.IsNullOrEmpty(conflict.ErrorClass) ? "E-CONFLICT" : conflict.ErrorClass) + ":目标路径冲突/策略不满足");
+            await RevertAsync(conflict.FileId, (string.IsNullOrEmpty(conflict.ErrorClass) ? "E-CONFLICT" : conflict.ErrorClass) + ":目标路径冲突/策略不满足");
 
         var executable = drafts.Where(d => !d.Conflict).ToList();
         ctx?.Report(0, "开始整理", 0, executable.Count);
@@ -77,14 +80,16 @@ public sealed class OrganizeService
         {
             ct.ThrowIfCancellationRequested();
             var d = executable[i];
-            var key = PathUtil.NormKey(d.SourcePath);
+            // 重整理时物理来源是上一次落盘路径；普通链路仍用扫描登记的源文件路径。
+            var phys = string.IsNullOrWhiteSpace(d.PhysicalSourcePath) ? d.SourcePath : d.PhysicalSourcePath;
+            var key = PathUtil.NormKey(phys);
             var gate = _locks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
             if (!await gate.WaitAsync(TimeSpan.FromMilliseconds(_cfg.Current.Int("exec.lockTimeoutMs", 30000)), ct))
             {
                 report.OrganizeFailed++;
                 await _db.ExecuteAsync("INSERT INTO task_logs(task_id,task_type,level,message,file,error_code,created_at) VALUES($p0,'Reorganize','Error',$p1,$p2,'E-LOCK',$p3)",
-                    ctx?.TaskId ?? batchId.ToString(), "执行锁超时，已跳过", d.SourcePath, Db.NowText());
-                await RevertToPendingAsync(d.FileId, "E-LOCK:执行锁超时");
+                    ctx?.TaskId ?? batchId.ToString(), "执行锁超时，已跳过", phys, Db.NowText());
+                await RevertAsync(d.FileId, "E-LOCK:执行锁超时");
                 continue;
             }
             try
@@ -98,31 +103,35 @@ public sealed class OrganizeService
                 var conflictPolicy = _cfg.Current.Str("strategy.conflictPolicy", "Skip");
                 var decision = FileSystemOps.Decide(d.TargetPath, conflictPolicy, d.SkipAsOrganized);
                 var finalTarget = decision.Target;
+                // 重整理若新目标就是当前落盘路径，不做物理移动，仅更新作品信息与元数据。
+                var noOp = string.Equals(PathUtil.NormKey(phys), PathUtil.NormKey(finalTarget), StringComparison.OrdinalIgnoreCase);
                 // 自触发抑制：覆盖物理动作涉及的源与目标路径（Move 会删除源、创建目标；Rename/Overwrite 会改写目标）
-                _suppress.Suppress(new[] { d.SourcePath, finalTarget });
+                _suppress.Suppress(new[] { phys, finalTarget });
 
-                if (!decision.Skip)
+                if (!decision.Skip && !noOp)
                 {
                     switch (d.OpType)
                     {
-                        case "Copy": FileSystemOps.Copy(d.SourcePath, finalTarget, decision.Overwrite); break;
-                        case "HardLink": FileSystemOps.CreateHardLink(d.SourcePath, finalTarget, decision.Overwrite); break;
-                        default: FileSystemOps.Move(d.SourcePath, finalTarget, decision.Overwrite); break;
+                        case "Copy": FileSystemOps.Copy(phys, finalTarget, decision.Overwrite); break;
+                        case "HardLink": FileSystemOps.CreateHardLink(phys, finalTarget, decision.Overwrite); break;
+                        default: FileSystemOps.Move(phys, finalTarget, decision.Overwrite); break;
                     }
                 }
+                var skipped = decision.Skip || noOp;
+                var organizedAt = Db.NowText();
                 // 节点守卫推进：Confirmed → Organized（与物理落盘成功同事务语义；Skip 视为已整理同样推进）
                 var n = await _db.ExecuteAsync(
-                    "UPDATE media_files SET organize_state='Organized',flow_stage='Organized',updated_at=$p0 WHERE id=$p1 AND flow_stage='Confirmed'",
-                    Db.NowText(), d.FileId);
+                    "UPDATE media_files SET organize_state='Organized',flow_stage='Organized',organized_at=$p0,organize_target=$p1,organize_op=$p2,updated_at=$p3 WHERE id=$p4 AND flow_stage='Confirmed'",
+                    organizedAt, finalTarget, skipped ? "Skip" : d.OpType, organizedAt, d.FileId);
                 if (n <= 0) throw new AppException("E-STAGE", "落盘成功后节点并发变更，请人工核对");
                 await _catalog.RefreshFtsAsync(new[] { d.FileId });
                 report.Organized++;
-                if (decision.Skip) report.SkippedAsOrganized++;
+                if (skipped) report.SkippedAsOrganized++;
                 report.OrganizedFiles.Add(new
                 {
-                    planId = 0L, fileId = d.FileId, before = d.SourcePath, after = finalTarget,
-                    opType = decision.Skip ? "Skip" : d.OpType, target = finalTarget,
-                    renamedFrom = d.RenamedFrom, skippedAsOrganized = decision.Skip
+                    planId = 0L, fileId = d.FileId, before = phys, after = finalTarget,
+                    opType = skipped ? "Skip" : d.OpType, target = finalTarget,
+                    renamedFrom = d.RenamedFrom, skippedAsOrganized = skipped
                 });
             }
             catch (Exception ex)
@@ -130,9 +139,9 @@ public sealed class OrganizeService
                 report.OrganizeFailed++;
                 var cls = ex is AppException ae ? ae.ErrorClass : "E-FILE";
                 await _db.ExecuteAsync("INSERT INTO task_logs(task_id,task_type,level,message,file,error_code,created_at) VALUES($p0,'Reorganize','Error',$p1,$p2,$p3,$p4)",
-                    ctx?.TaskId ?? batchId.ToString(), ex.Message, d.SourcePath, cls, Db.NowText());
+                    ctx?.TaskId ?? batchId.ToString(), ex.Message, phys, cls, Db.NowText());
                 // 整理异常退回：仅仍在 Confirmed 节点的文件退回待确认（E-STAGE 已被其它链路推进的不误伤）
-                await RevertToPendingAsync(d.FileId, cls + ":" + ex.Message);
+                await RevertAsync(d.FileId, cls + ":" + ex.Message);
             }
             finally { gate.Release(); }
             ctx?.Report((i + 1) * 100 / Math.Max(1, executable.Count), $"整理 {i + 1}/{executable.Count}", i + 1, executable.Count);

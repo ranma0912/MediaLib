@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using MediaLib.Infrastructure;
 
@@ -129,6 +130,62 @@ public sealed class Db
                 using var backfill = c.CreateCommand();
                 backfill.CommandText = "UPDATE media_files SET scanned_at=updated_at WHERE scanned_at IS NULL";
                 await backfill.ExecuteNonQueryAsync();
+            }
+        }
+        // 已整理清单：旧库补落盘时间/目标路径/整理方式三列，并从批次快照回填历史近似值
+        var organizeColumns = new[] { "organized_at", "organize_target", "organize_op" };
+        var addedOrganizeColumns = false;
+        foreach (var column in organizeColumns)
+        {
+            using var info = c.CreateCommand();
+            info.CommandText = "PRAGMA table_info(media_files)";
+            using var reader = await info.ExecuteReaderAsync();
+            var exists = false;
+            while (await reader.ReadAsync())
+                if (string.Equals(reader["name"] as string, column, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+            if (!exists)
+            {
+                using var alter = c.CreateCommand();
+                alter.CommandText = $"ALTER TABLE media_files ADD COLUMN {column} TEXT";
+                await alter.ExecuteNonQueryAsync();
+                addedOrganizeColumns = true;
+            }
+        }
+        if (addedOrganizeColumns)
+        {
+            var batchRows = new List<(string Raw, string At)>();
+            using (var batches = c.CreateCommand())
+            {
+                batches.CommandText = "SELECT before_after_snapshot,finished_at FROM operation_batches WHERE COALESCE(before_after_snapshot,'')<>'' ORDER BY id";
+                using var br = await batches.ExecuteReaderAsync();
+                while (await br.ReadAsync())
+                    batchRows.Add((br["before_after_snapshot"] as string ?? "", br["finished_at"] as string ?? ""));
+            }
+            foreach (var (raw, at) in batchRows)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(raw);
+                    foreach (var item in doc.RootElement.EnumerateArray())
+                    {
+                        if (!item.TryGetProperty("mediaFileId", out var idEl)) continue;
+                        var id = idEl.GetInt64();
+                        var after = item.TryGetProperty("after", out var a) ? a.GetString() ?? "" : "";
+                        var op = item.TryGetProperty("opType", out var o) ? o.GetString() ?? "" : "";
+                        using var upd = c.CreateCommand();
+                        upd.CommandText = @"UPDATE media_files SET
+                            organize_target=COALESCE(organize_target,$p0),
+                            organize_op=COALESCE(organize_op,$p1),
+                            organized_at=COALESCE(organized_at,$p2)
+                            WHERE id=$p3 AND COALESCE(organize_state,'None')='Organized'";
+                        upd.Parameters.AddWithValue("$p0", after);
+                        upd.Parameters.AddWithValue("$p1", op);
+                        upd.Parameters.AddWithValue("$p2", at);
+                        upd.Parameters.AddWithValue("$p3", id);
+                        await upd.ExecuteNonQueryAsync();
+                    }
+                }
+                catch (Exception) { /* 历史批次快照格式异常时跳过，不影响启动 */ }
             }
         }
         // 安全加固：旧库补口令状态列（新库已由 Schema.Sql 建出）
@@ -302,7 +359,10 @@ CREATE TABLE IF NOT EXISTS media_files (
  flow_stage TEXT NOT NULL DEFAULT 'Pending',
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL,
- scanned_at TEXT
+ scanned_at TEXT,
+ organized_at TEXT,
+ organize_target TEXT,
+ organize_op TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_media_volume ON media_files(volume_id, organize_state);
 CREATE INDEX IF NOT EXISTS ix_media_match ON media_files(match_state);

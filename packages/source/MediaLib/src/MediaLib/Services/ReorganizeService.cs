@@ -60,8 +60,10 @@ public sealed class ReorganizeService
                 // 文件清单只反映源目录扫描结果：源文件字段（path/path_norm/size/ext/container）始终保留，
                 // 整理仅以 organize_state 标记状态；目标路径记录在批次快照中供检索与历史路径恢复使用。
                 // 节点推进：Confirmed → Organized（与物理落盘成功同事务语义；Skip 视为已整理同样推进）
-                await _db.ExecuteAsync("UPDATE media_files SET organize_state='Organized',flow_stage='Organized',updated_at=$p0 WHERE id=$p1",
-                    Db.NowText(), item.MediaFileId);
+                var organizedAt = Db.NowText();
+                await _db.ExecuteAsync(@"UPDATE media_files SET organize_state='Organized',flow_stage='Organized',
+                    organized_at=$p0,organize_target=$p1,organize_op=$p2,updated_at=$p3 WHERE id=$p4",
+                    organizedAt, finalTarget, decision.Skip ? "Skip" : item.OpType, organizedAt, item.MediaFileId);
                 await _catalog.RefreshFtsAsync(new[] { item.MediaFileId });
                 ok++;
                 if (decision.Skip) skip++;

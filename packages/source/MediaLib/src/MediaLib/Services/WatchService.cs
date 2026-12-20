@@ -138,7 +138,7 @@ public sealed class WatchService : BackgroundService
                     if (samples.Count >= cfg.StableSamples && samples.TakeLast(cfg.StableSamples).All(s => s == sample))
                     {
                         await _db.ExecuteAsync("UPDATE watch_events SET stable_state='Stable',samples=$p0 WHERE id=$p1", string.Join(',', samples.TakeLast(cfg.StableSamples)), r["id"]);
-                        await SubmitPipelineAsync(Convert.ToInt64(r["id"]), path, ct);
+                        await SubmitPipelineAsync(Convert.ToInt64(r["id"]), (string)r["root"], path, ct);
                     }
                     else if ((DateTime.UtcNow - DateTime.Parse((string)r["first_at"])).TotalMilliseconds > cfg.StableTimeoutMs)
                     {
@@ -153,12 +153,21 @@ public sealed class WatchService : BackgroundService
         }
     }
 
-    private async Task SubmitPipelineAsync(long eventId, string path, CancellationToken ct)
+    private async Task SubmitPipelineAsync(long eventId, string root, string path, CancellationToken ct)
     {
         // 登记后统一入队自动匹配：唯一候选自动确认并整理，多候选/无候选/检索失败置 NeedsReview
         // 进待确认列表供人工处理。与主动扫描走完全相同的判定逻辑，不再在监视器内单独做阈值确认。
         var id = await _queue.EnqueueAsync("WatchPipeline", async (ctx, c2) =>
         {
+            // 与主动扫描同一道入库闸口：命中排除规则则不登记、不进自动匹配，并在监视事件留痕。
+            // 配置热加载：每次入队执行时读当前配置，改规则后新事件立即生效，不追溯已入库记录。
+            var excludes = _cfg.Current.ExcludePatterns;
+            if (excludes.Count > 0 && !string.IsNullOrWhiteSpace(root) && PathUtil.IsExcluded(root, path, excludes))
+            {
+                await _db.ExecuteAsync("UPDATE watch_events SET result=$p0 WHERE id=$p1", "被排除规则跳过", eventId);
+                ctx.Report(100, "被排除规则跳过");
+                return;
+            }
             await _scan.RegisterSingleAsync(path, _cfg.Current.Bool("scan.hashEnabled", false));
             ctx.Report(30, "增量登记完成");
             var row = await _db.FirstAsync("SELECT id,match_state FROM media_files WHERE path_norm=$p0", PathUtil.NormKey(path));
