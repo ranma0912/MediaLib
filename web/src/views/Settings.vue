@@ -140,7 +140,7 @@ const tabs = [
   { key: 'watch', label: '监控与队列参数', groups: ['watch', 'queue', 'exec', 'poster'] },
   { key: 'ops', label: '认证与系统参数', groups: ['auth', 'ops'] }
 ]
-// 文件名规则（parse.rules / parse.ignoreRules）已迁至「待办文件 → 候选对照 → 设置文件名规则」悬浮框，
+// 文件名规则（parse.rules / parse.ignoreRules）已迁至「文件整理 → 候选对照 → 设置文件名规则」悬浮框，
 // 系统设置不再展示这两项；parse.reparseOnChange 仍留本页。
 const fileNameRuleKeys = new Set(['parse.rules', 'parse.ignoreRules'])
 const visible = computed(() => {
@@ -349,7 +349,7 @@ onMounted(() => { load(); loadRestartInfo(); loadUsers() })
           </template>
           <template v-else-if="i.valueType === 'Lines'">
             <textarea v-model="draft[i.group+'.'+i.key]" rows="8" style="width:100%;font-family:Consolas,Monaco,monospace" spellcheck="false"></textarea>
-            <div class="small muted" style="margin-top:3px">每行一条文本配置；空行与 # 注释行会被忽略。源文件名解析规则与忽略/替换规则已移至「待办文件 → 候选对照 → 设置文件名规则」。</div>
+            <div class="small muted" style="margin-top:3px">每行一条文本配置；空行与 # 注释行会被忽略。源文件名解析规则与忽略/替换规则已移至「文件整理 → 候选对照 → 设置文件名规则」。</div>
           </template>
           <ComboBox v-else v-model="draft[i.group+'.'+i.key]"
             :options="optsOf(i.group + '.' + i.key, i.valueType)"

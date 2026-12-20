@@ -324,11 +324,11 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
     </div>
     <div class="grid c2">
       <div class="card">
-        <div class="card-head">
-          <h3>待确认列表</h3>
-          <div class="toolbar">
-            <input type="text" v-model="pendingQuery" class="grow" placeholder="搜索文件名（也可作品名）" style="min-width:150px" />
-            <button class="btn" @click="load">刷新</button>
+      <div class="card-head" style="justify-content:flex-start;gap:16px">
+        <h3 style="margin:0">待确认列表</h3>
+        <div class="toolbar" style="margin-bottom:0">
+          <input type="text" v-model="pendingQuery" placeholder="搜索文件名（也可作品名）" style="width:250px" />
+          <button class="btn" @click="load">刷新</button>
             <button class="btn" :disabled="!selected.size || skipping || !store.can('match')" @click="skipSelected">
               {{ skipping ? '处理中…' : `跳过所选 (${selected.size})` }}
             </button>
@@ -402,10 +402,10 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
       </div>
     </div>
     <div class="card" style="margin-top:16px">
-      <div class="card-head">
-        <h3>待整理列表</h3>
-        <div class="toolbar">
-          <input type="text" v-model="confirmedQuery" class="grow" placeholder="搜索文件名或作品名" style="min-width:150px" />
+      <div class="card-head" style="justify-content:flex-start;gap:16px">
+        <h3 style="margin:0">待整理列表</h3>
+        <div class="toolbar" style="margin-bottom:0">
+          <input type="text" v-model="confirmedQuery" placeholder="搜索文件名或作品名" style="width:250px" />
           <button class="btn primary" :disabled="organizing || orgRunning || !confirmedSelected.size || !store.can('organize')" @click="organizeDirect">
             {{ (organizing || orgRunning) ? '整理中…' : `直接整理所选 (${confirmedSelected.size})` }}
           </button>
@@ -434,10 +434,10 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
       <Pager :total="confirmedPaging.total.value" v-model:page="confirmedPaging.page.value" :page-size="30" />
     </div>
     <div class="card" style="margin-top:16px">
-      <div class="card-head">
-        <h3>已整理列表</h3>
-        <div class="toolbar">
-          <input type="text" v-model="organizedQuery" class="grow" placeholder="搜索来源/落盘路径、作品名、整理方式" style="min-width:180px" />
+      <div class="card-head" style="justify-content:flex-start;gap:16px">
+        <h3 style="margin:0">已整理列表</h3>
+        <div class="toolbar" style="margin-bottom:0">
+          <input type="text" v-model="organizedQuery" placeholder="搜索来源/落盘路径、作品名、整理方式" style="width:280px" />
           <button class="btn" @click="load">刷新</button>
           <button class="btn primary" :disabled="!organizedSelected.size || !store.can('match') || !store.can('organize')" @click="openReassign">
             重整理所选 ({{ organizedSelected.size }})
