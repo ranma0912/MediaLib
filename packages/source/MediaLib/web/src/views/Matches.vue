@@ -16,7 +16,7 @@ const trace = ref<any>(null)
 const activeKeyword = ref('')
 const edits = ref<Record<string,string>>({}), loading = ref(false)
 // 列表搜索：一个关键词同时匹配文件名（path）与作品名（hit_title），大小写不敏感
-const pendingQuery = ref(''), confirmedQuery = ref('')
+const pendingQuery = ref(''), confirmedQuery = ref(''), organizedQuery = ref('')
 const filteredPending = computed(() => {
   const q = pendingQuery.value.trim().toLowerCase()
   if (!q) return pending.value
@@ -27,7 +27,16 @@ const filteredConfirmed = computed(() => {
   if (!q) return confirmed.value
   return confirmed.value.filter((f: any) => (f.path || '').toLowerCase().includes(q) || (f.hit_title || '').toLowerCase().includes(q))
 })
+const organized = ref<any[]>([]), organizedSelected = ref<Set<number>>(new Set())
+const filteredOrganized = computed(() => {
+  const q = organizedQuery.value.trim().toLowerCase()
+  if (!q) return organized.value
+  return organized.value.filter((f: any) =>
+    [f.source_path, f.target_path, f.hit_title, f.organize_op, f.organized_at]
+      .some(v => (v || '').toString().toLowerCase().includes(q)))
+})
 const pendingPaging = usePaging(filteredPending), candidatePaging = usePaging(candidates)
+const organizedPaging = usePaging(filteredOrganized)
 const autoRunning = ref(false), autoResult = ref<any>(null)
 // 自动处理：入队后在独立后台线程执行，前端通过 SignalR 进度 + 轮询任务状态展示进度
 const autoTaskId = ref(''), autoStatus = ref<any>(null), autoPollTimer = ref<any>(null)
@@ -45,6 +54,11 @@ const orgLive = computed(() => orgTaskId.value ? store.progress[orgTaskId.value]
 const orgPercent = computed(() => orgLive.value?.percent ?? orgStatus.value?.progress ?? 0)
 const orgStage = computed(() => orgLive.value?.stage ?? orgStatus.value?.stage ?? '')
 const orgRunning = computed(() => !!orgTaskId.value && (!orgStatus.value || !['Completed','Canceling','Failed'].includes(orgStatus.value.state)))
+// 已整理文件的重整理：统一为所选文件重新指定作品，候选检索复用 /api/matches/search
+const reassignOpen = ref(false), reassignFile = ref<any>(null)
+const reassignTitle = ref(''), reassignCandidates = ref<any[]>([]), reassignTrace = ref<any>(null)
+const reassignKeyword = ref(''), reassignEdits = ref<Record<string,string>>({}), reassignLoading = ref(false)
+const reassignPaging = usePaging(reassignCandidates)
 // 候选封面走同源白名单代理，避免浏览器直连外部图床失败
 const posterSrc = (url: string) => `/api/matches/poster?url=${encodeURIComponent(url)}`
 
@@ -73,6 +87,9 @@ async function load() {
     confirmed.value = await api.get('/api/matches/confirmed')
     const valid = new Set(confirmed.value.map((f: any) => f.id))
     confirmedSelected.value = new Set([...confirmedSelected.value].filter(id => valid.has(id)))
+    organized.value = await api.get('/api/matches/organized')
+    const validOrganized = new Set(organized.value.map((f: any) => f.id))
+    organizedSelected.value = new Set([...organizedSelected.value].filter(id => validOrganized.has(id)))
   } catch (e) { store.error(e) }
 }
 function toggleConfirmed(id: number, checked: boolean) {
@@ -87,6 +104,61 @@ function toggleAllConfirmed(checked: boolean) {
 }
 const allConfirmedSelected = () => confirmedPaging.paged.value.length > 0 && confirmedPaging.paged.value.every((f: any) => confirmedSelected.value.has(f.id))
 const someConfirmedSelected = () => confirmedPaging.paged.value.some((f: any) => confirmedSelected.value.has(f.id))
+function toggleOrganized(id: number, checked: boolean) {
+  const next = new Set(organizedSelected.value)
+  if (checked) next.add(id); else next.delete(id)
+  organizedSelected.value = next
+}
+function toggleAllOrganized(checked: boolean) {
+  const next = new Set(organizedSelected.value)
+  for (const f of organizedPaging.paged.value) { if (checked) next.add(f.id); else next.delete(f.id) }
+  organizedSelected.value = next
+}
+const allOrganizedSelected = () => organizedPaging.paged.value.length > 0 && organizedPaging.paged.value.every((f: any) => organizedSelected.value.has(f.id))
+const someOrganizedSelected = () => organizedPaging.paged.value.some((f: any) => organizedSelected.value.has(f.id))
+async function searchReassign(useTitle = false) {
+  if (!reassignFile.value) return
+  const override = useTitle ? (reassignTitle.value || '').trim() : ''
+  reassignLoading.value = true
+  reassignCandidates.value = []; reassignTrace.value = null
+  reassignKeyword.value = ''; reassignEdits.value = {}
+  if (!useTitle) reassignTitle.value = ''
+  try {
+    const r = await api.post('/api/matches/search', { fileId: reassignFile.value.id, title: override })
+    reassignCandidates.value = r.candidates || []
+    reassignTrace.value = r.trace || null
+    reassignKeyword.value = override || (r.trace?.searchTitles?.[0] || '')
+  } catch (e) { store.error(e) } finally { reassignLoading.value = false }
+}
+function openReassign() {
+  const ids = [...organizedSelected.value]
+  if (!ids.length) return store.notify('请先选择要重整理的文件')
+  if (!store.can('match') || !store.can('organize')) return store.notify('重整理需要匹配与整理双权限')
+  const first = organized.value.find((f: any) => f.id === ids[0])
+  if (!first) return store.notify('所选文件已不在已整理列表，请刷新后重试')
+  reassignFile.value = first
+  reassignOpen.value = true
+  reassignCandidates.value = []; reassignTrace.value = null
+  reassignTitle.value = ''; reassignEdits.value = {}; reassignKeyword.value = ''
+  searchReassign(false)
+}
+async function applyReassign(c: any) {
+  const ids = [...organizedSelected.value]
+  if (!ids.length) return
+  if (!window.confirm(`确定为选中的 ${ids.length} 个文件统一指定「${c.title}」并重新整理吗？将从当前落盘文件移动到新路径，不复制副本；此操作不可撤销。`)) return
+  try {
+    const r = await api.post('/api/organize/reassign', {
+      fileIds: ids, recordId: c.recordId || c.id,
+      edits: reassignEdits.value, keyword: reassignKeyword.value
+    })
+    reassignOpen.value = false
+    organizedSelected.value = new Set()
+    orgTaskId.value = r.taskId; orgStatus.value = null
+    store.notify(r.requested ? `已提交 ${r.requested} 个文件的重整理任务` : '重整理任务已提交')
+    await pollOrgStatus()
+    startOrgPoll()
+  } catch (e) { store.error(e) }
+}
 async function organizeDirect() {
   const ids = [...confirmedSelected.value]
   if (!ids.length) return store.notify('请先选择要整理的已确认文件')
@@ -252,11 +324,11 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
     </div>
     <div class="grid c2">
       <div class="card">
-        <div class="card-head">
-          <h3>待确认列表</h3>
-          <div class="toolbar">
-            <input type="text" v-model="pendingQuery" class="grow" placeholder="搜索文件名或作品名" style="min-width:150px" />
-            <button class="btn" @click="load">刷新</button>
+      <div class="card-head" style="justify-content:flex-start;gap:16px">
+        <h3 style="margin:0">待确认列表</h3>
+        <div class="toolbar" style="margin-bottom:0">
+          <input type="text" v-model="pendingQuery" placeholder="搜索文件名（也可作品名）" style="width:250px" />
+          <button class="btn" @click="load">刷新</button>
             <button class="btn" :disabled="!selected.size || skipping || !store.can('match')" @click="skipSelected">
               {{ skipping ? '处理中…' : `跳过所选 (${selected.size})` }}
             </button>
@@ -330,10 +402,10 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
       </div>
     </div>
     <div class="card" style="margin-top:16px">
-      <div class="card-head">
-        <h3>待整理列表</h3>
-        <div class="toolbar">
-          <input type="text" v-model="confirmedQuery" class="grow" placeholder="搜索文件名或作品名" style="min-width:150px" />
+      <div class="card-head" style="justify-content:flex-start;gap:16px">
+        <h3 style="margin:0">待整理列表</h3>
+        <div class="toolbar" style="margin-bottom:0">
+          <input type="text" v-model="confirmedQuery" placeholder="搜索文件名或作品名" style="width:250px" />
           <button class="btn primary" :disabled="organizing || orgRunning || !confirmedSelected.size || !store.can('organize')" @click="organizeDirect">
             {{ (organizing || orgRunning) ? '整理中…' : `直接整理所选 (${confirmedSelected.size})` }}
           </button>
@@ -361,6 +433,72 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
       </tbody></table>
       <Pager :total="confirmedPaging.total.value" v-model:page="confirmedPaging.page.value" :page-size="30" />
     </div>
+    <div class="card" style="margin-top:16px">
+      <div class="card-head" style="justify-content:flex-start;gap:16px">
+        <h3 style="margin:0">已整理列表</h3>
+        <div class="toolbar" style="margin-bottom:0">
+          <input type="text" v-model="organizedQuery" placeholder="搜索来源/落盘路径、作品名、整理方式" style="width:280px" />
+          <button class="btn" @click="load">刷新</button>
+          <button class="btn primary" :disabled="!organizedSelected.size || !store.can('match') || !store.can('organize')" @click="openReassign">
+            重整理所选 ({{ organizedSelected.size }})
+          </button>
+        </div>
+      </div>
+      <div class="small muted" style="margin-bottom:8px">来源文件是扫描登记的原始路径，落盘路径是上次整理的实际目标；整理方式含 Copy / HardLink / Move / Skip。重整理会统一为所选文件重新指定作品，并从当前落盘文件移动到新路径（不复制副本）；目标冲突按配置的冲突策略处理，落盘后不可撤销。</div>
+      <div v-if="!filteredOrganized.length" class="empty">{{ organizedQuery.trim() ? '没有符合搜索条件的已整理文件。' : '暂无已整理落盘文件。' }}</div>
+      <table v-else><thead><tr>
+        <th style="width:34px"><input type="checkbox" :checked="allOrganizedSelected()" :indeterminate.prop="someOrganizedSelected() && !allOrganizedSelected()" @change="toggleAllOrganized(($event.target as HTMLInputElement).checked)" title="全选/取消本页" /></th>
+        <th>ID</th><th>来源文件</th><th>落盘路径</th><th>作品</th><th>整理方式</th><th>落盘时间</th>
+      </tr></thead><tbody>
+        <tr v-for="f in organizedPaging.paged.value" :key="f.id">
+          <td><input type="checkbox" :checked="organizedSelected.has(f.id)" @change="toggleOrganized(f.id, ($event.target as HTMLInputElement).checked)" /></td>
+          <td>{{ f.id }}</td>
+          <td class="path small">{{ f.source_path }}</td>
+          <td class="path small">{{ f.target_path || '—' }}</td>
+          <td class="small">{{ f.hit_title || '—' }}</td>
+          <td><span class="tag">{{ f.organize_op || '—' }}</span></td>
+          <td class="small">{{ f.organized_at || '—' }}</td>
+        </tr>
+      </tbody></table>
+      <Pager :total="organizedPaging.total.value" v-model:page="organizedPaging.page.value" :page-size="30" />
+    </div>
+    <Teleport to="body">
+      <div v-if="reassignOpen" class="rz-mask" @click.self="reassignOpen=false">
+        <div class="rz-dialog" role="dialog" aria-modal="true">
+          <div class="rz-head">
+            <h3>重整理 · 重新指定作品</h3>
+            <button class="btn" @click="reassignOpen=false">关闭</button>
+          </div>
+          <div class="rz-body">
+            <div class="small muted" style="margin-bottom:8px">为所选 {{ organizedSelected.size }} 个文件统一指定作品；检索以第一个选中文件的原文件名进行。重整理从当前落盘文件移动到新路径，不复制副本。</div>
+            <div v-if="reassignFile" class="path small muted">{{ reassignFile.source_path }} → {{ reassignFile.target_path }}</div>
+            <div class="toolbar" style="margin-top:8px">
+              <input v-model="reassignTitle" class="grow" type="text" placeholder="输入片名覆盖解析结果（回车检索）" @keyup.enter="searchReassign(true)" />
+              <button class="btn primary" :disabled="reassignLoading" @click="searchReassign(true)">{{ reassignLoading ? '检索中…' : '重新检索' }}</button>
+            </div>
+            <div v-if="reassignTrace" class="parse-trace small" style="margin-top:6px;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel)">
+              <span class="muted">{{ reassignTrace.fromOverride ? '实际用于检索的输入片名：' : '经过文件名规则，用于检索的名称：' }}</span>
+              <code v-for="(t,i) in (reassignTrace.searchTitles || [])" :key="'rt'+i">{{ t }}<span v-if="i < (reassignTrace.searchTitles || []).length - 1"> · </span></code>
+              <span v-if="!(reassignTrace.searchTitles || []).length" class="muted">无可用片名</span>
+            </div>
+            <div v-if="!reassignCandidates.length && !reassignLoading" class="empty">无候选。可输入片名重新检索，或检查外部 API 凭据与网络连接。</div>
+            <div v-for="(c,i) in reassignPaging.paged.value" :key="i" class="card" style="box-shadow:none;margin-top:12px">
+              <div v-if="c.posterUrl" class="candidate-poster"><img :src="posterSrc(c.posterUrl)" :alt="c.title" loading="lazy" /></div>
+              <div class="card-head"><strong>{{ c.title }}</strong><span class="tag" :class="c.confidence >= 85 ? 'ok' : 'warn'" style="margin-left:4px">{{ c.source }} · {{ c.confidence }}</span></div>
+              <div class="kv small">
+                <div class="k">原名 / 年份</div><div>{{ c.originalTitle || '—' }} / {{ c.year || '—' }}</div>
+                <div class="k">简介</div><div>{{ c.overview || '—' }}</div>
+              </div>
+              <div class="toolbar" style="margin-top:8px">
+                <input v-model="reassignEdits['title']" type="text" placeholder="编辑发行片名（可选）" style="width:200px" />
+                <button class="btn primary" :disabled="orgRunning" @click="applyReassign(c)">选择并重新整理</button>
+              </div>
+            </div>
+            <Pager :total="reassignPaging.total.value" v-model:page="reassignPaging.page.value" :page-size="30" />
+          </div>
+        </div>
+      </div>
+    </Teleport>
     <FileNameRulesDialog v-if="rulesDialog" @close="rulesDialog=false" />
   </div>
 </template>
@@ -368,4 +506,9 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
 /* 候选封面小图：置于片名上方，便于区分同名检索结果 */
 .candidate-poster { margin-bottom:8px; }
 .candidate-poster img { display:block; width:72px; height:104px; object-fit:cover; border-radius:4px; border:1px solid var(--line); background:var(--panel); }
+.rz-mask { position:fixed; inset:0; z-index:1000; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(17,24,39,.55); }
+.rz-dialog { width:min(820px,100%); max-height:88vh; display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:0 18px 60px rgba(16,24,40,.35); overflow:hidden; }
+.rz-head { display:flex; align-items:center; justify-content:space-between; padding:14px 18px; border-bottom:1px solid var(--line); }
+.rz-head h3 { margin:0; font-size:16px; }
+.rz-body { padding:16px 18px 22px; overflow:auto; }
 </style>

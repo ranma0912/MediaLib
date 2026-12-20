@@ -1,0 +1,28 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.40（导航改名与搜索框布局微调版）
+发布日期    : 2026-12-20
+交付包      : MediaLib-发布包-V1.0.40.zip / MediaLib-源码包-V1.0.40.zip
+对应说明    : docs/release-notes/V1.0.40.txt
+
+一、新增
+- 无。
+
+二、修复
+- 无。
+
+三、变更
+- 侧栏导航标签「待办文件」改名为「文件整理」，对应匹配页；系统设置中关于文件名规则的两处引导文案同步更新为「文件整理 → 候选对照 → 设置文件名规则」。
+- 匹配页「待确认列表」「待整理列表」「已整理列表」三个版块的搜索框改为靠左对齐，与列表标题同排左侧；搜索框宽度各增加 100px：待确认 150→250px、待整理 150→250px、已整理 180→280px。
+- 前端入口 index-tU3ZSqzv.js、Matches-DkJkHDNi.js、Matches-CAbKoLoM.css（原 index-ColzCUIi.js / Matches-CkvIttaU.js / Matches-bLgJfDII.css）；6 个部署脚本无改动，端口仍为 http://0.0.0.0:5080，后端 DLL 与数据库 schema 无变化（沿用 V1.0.39 已验证哈希 5541fe53…）。
+
+四、升级注意事项
+- 本次仅前端界面变化，无数据库 schema 变更、无后端改动，app_data 保留即可。
+- 含前端变化：更新后请关闭浏览器标签页重新打开，以加载新的 JS chunk；旧页面残留会导致导航仍显示「待办文件」、搜索框仍为旧布局。
+- 升级前先彻底停止旧服务/进程（确认无 MediaLib.exe、Windows 服务已停止），再解压覆盖；生产禁止单独替换 DLL 热修复，须整包升级。部署依赖不变（.NET 10 ASP.NET Core Runtime 主服务 + .NET 10 Windows Desktop Runtime 托盘）。
+
+五、验证记录
+- 后端 DLL 未改动，沿用 V1.0.39 SHA256=5541fe53e6b593630ddf721ea80e6b7e170d355e2fc62bd25305bc56e09fd2a3，工作区/发布暂存/发布包三处一致。
+- 前端 npm run build 通过，dist 22 文件（assets 20 + index.html + bw.ico）、入口 index-tU3ZSqzv.js，无旧 chunk 残留。
+- wwwroot 四处从干净 dist 重建，逐文件 .br/.gz 生成并校验 gz 解压一致、index.html 引用齐全。
+- 生产 5080 全程未升级、未触碰；验证在源码与隔离临时实例中完成，临时文件已清理。
