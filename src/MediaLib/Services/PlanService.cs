@@ -33,7 +33,8 @@ public sealed class PlanService
     /// 只读计算目标路径与冲突：供直接整理（手动/自动/监控）与前端预览共用。
     /// 不写 plan_sets / reorganize_plans，不改变 flow_stage，磁盘零写入。
     /// </summary>
-    public async Task<List<PlanDraft>> PrepareTargetsAsync(List<long> fileIds, string strategy, string templateKey, CancellationToken ct)
+    public async Task<List<PlanDraft>> PrepareTargetsAsync(List<long> fileIds, string strategy, string templateKey, CancellationToken ct,
+        IReadOnlyDictionary<long, string> sourceOverrides = null)
     {
         var result = new List<PlanDraft>();
         if (fileIds == null || fileIds.Count == 0) return result;
@@ -54,7 +55,10 @@ public sealed class PlanService
             var file = await _db.FirstAsync("SELECT * FROM media_files WHERE id=$p0", id);
             if (file == null) continue;
             var src = (string)file["path"];
-            var draft = new PlanDraft { FileId = id, SourcePath = src, Strategy = defaultStrategy };
+            // 重整理时物理来源是上次落盘路径，但解析季/集与技术标签仍用原始源文件名，避免落盘名干扰判定。
+            var physicalSrc = sourceOverrides != null && sourceOverrides.TryGetValue(id, out var overridden) && !string.IsNullOrWhiteSpace(overridden)
+                ? overridden : src;
+            var draft = new PlanDraft { FileId = id, SourcePath = src, PhysicalSourcePath = physicalSrc, Strategy = defaultStrategy };
             // 节点守卫：仅 Confirmed 节点可直接整理
             var stage = file["flow_stage"] as string ?? FlowService.Pending;
             if (stage != FlowService.Confirmed)
@@ -116,8 +120,15 @@ public sealed class PlanService
                 // Skip：目标视为已整理，不落盘、源文件保留；Overwrite：允许收敛，执行期覆盖/重建；
                 // Rename：自动改名 name_N.ext 后落盘。
                 var key = PathUtil.NormKey(dst);
-                var targetTaken = File.Exists(dst) || seenTargets.Contains(key);
-                if (targetTaken)
+                // 重整理的新目标与当前落盘路径相同：只更新作品信息，不按冲突策略改名或覆盖自身。
+                var sameAsPhysical = string.Equals(PathUtil.NormKey(physicalSrc), key, StringComparison.OrdinalIgnoreCase);
+                var targetTaken = !sameAsPhysical && (File.Exists(dst) || seenTargets.Contains(key));
+                if (sameAsPhysical)
+                {
+                    draft.SkipAsOrganized = true;
+                    draft.Validation.Add("新目标与当前落盘路径一致，仅更新作品信息");
+                }
+                else if (targetTaken)
                 {
                     if (conflictPolicy == "Rename")
                     {
@@ -140,7 +151,7 @@ public sealed class PlanService
                 seenTargets.Add(PathUtil.NormKey(dst));
                 plannedTargets.Add(PathUtil.NormKey(draft.TargetPath));
 
-                var sameVolume = PathUtil.VolumeId(src).Equals(PathUtil.VolumeId(dst), StringComparison.OrdinalIgnoreCase);
+                var sameVolume = PathUtil.VolumeId(physicalSrc).Equals(PathUtil.VolumeId(dst), StringComparison.OrdinalIgnoreCase);
                 var dstFs = PathUtil.VolumeFs(dst);
                 if (opType == "HardLink" && (!sameVolume || !dstFs.Equals("NTFS", StringComparison.OrdinalIgnoreCase)))
                 {
@@ -283,6 +294,8 @@ public sealed class PlanDraft
 {
     public long FileId { get; set; }
     public string SourcePath { get; set; } = "";
+    /// <summary>实际执行物理操作的来源；普通整理等于 SourcePath，重整理为上次落盘路径。</summary>
+    public string PhysicalSourcePath { get; set; } = "";
     public string TargetPath { get; set; } = "";
     public string OpType { get; set; } = "";
     public string Strategy { get; set; } = "";

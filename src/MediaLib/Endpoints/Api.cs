@@ -622,6 +622,36 @@ public static class Api
                 FROM media_files f WHERE f.match_state='Confirmed' AND COALESCE(f.organize_state,'None')<>'Organized'
                 ORDER BY f.id"), ctx);
         });
+        // 已整理落盘文件清单：展示扫描源文件、上次落盘目标、整理方式与落盘时间，供重整理勾选
+        app.MapGet("/api/matches/organized", async (HttpContext ctx, Db db) =>
+        {
+            ctx.Require("view");
+            return Ok(await db.QueryAsync(@"SELECT f.id,f.path source_path,f.organize_target target_path,
+                f.organize_op organize_op,f.organized_at organized_at,w.id work_id,w.title hit_title
+                FROM media_files f
+                LEFT JOIN match_records m ON m.media_file_id=f.id AND m.state='Selected'
+                LEFT JOIN works w ON w.id=m.work_id
+                WHERE f.flow_stage='Organized' AND f.organize_state='Organized'
+                ORDER BY COALESCE(f.organized_at,f.updated_at) DESC,f.id DESC"), ctx);
+        });
+        app.MapPost("/api/organize/reassign", async (HttpContext ctx, TaskQueue queue, ReassignOrganizeService reassign) =>
+        {
+            ctx.Require("match");
+            ctx.Require("organize");
+            var b = await Body(ctx);
+            var ids = Ls(b, "fileIds");
+            if (ids.Count == 0) throw new AppException("E-PARAM", "fileIds 不能为空", 400);
+            if (ids.Count > 10000) throw new AppException("E-PARAM", "单次重整理最多 10000 个文件", 400);
+            var recordId = L(b, "recordId");
+            if (recordId <= 0) throw new AppException("E-PARAM", "请先检索并选择新作品", 400);
+            var edits = Dict(b, "edits");
+            var keyword = S(b, "keyword");
+            var user = ctx.User.Identity.Name;
+            var taskId = await queue.EnqueueAsync("Reorganize",
+                (c, ct) => reassign.ReassignAndOrganizeAsync(ids, recordId, edits, user, keyword, c, ct), user,
+                "reassign:" + string.Join(",", ids));
+            return Ok(new { taskId, requested = ids.Count }, ctx);
+        });
         app.MapPost("/api/matches/{id:long}/retry", async (long id, HttpContext ctx, Db db, MatchService matches, ConfigService cfg) =>
         {
             ctx.Require("match");
