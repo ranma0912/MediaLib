@@ -4,11 +4,14 @@ import { api } from '../api/client'
 import { useAppStore } from '../stores/app'
 import Pager from '../components/Pager.vue'
 import { usePaging } from '../composables/usePaging'
+import { useTableSort } from '../composables/useTableSort'
 
 const store = useAppStore()
 const PAGE_SIZE = 30
 const files = ref<any[]>([]), detail = ref<any>(null), matches = ref<any[]>([]), loading = ref(false)
 const fileTotal = ref(0), filePage = ref(1), keyword = ref('')
+// 服务端分页：列头排序作用于当前页已加载的行，不改动服务端原始数据
+const fileSort = useTableSort(files)
 const matchPaging = usePaging(matches)
 const REFRESH_MS = 3 * 60 * 1000
 let timer: number | undefined, searchTimer: number | undefined
@@ -72,14 +75,22 @@ onUnmounted(() => {
         <button class="btn" v-if="store.can('organize')" @click="scan(false)">全量扫描</button>
         <button class="btn" @click="load">刷新列表</button>
         <input type="text" v-model="keyword" @input="onSearch" placeholder="搜索源文件路径或文件名" style="min-width:240px" />
-        <span class="small muted">本列表仅显示源目录扫描结果，路径与各属性均为源文件信息；是否整理仅以「整理」状态标记。每 3 分钟自动刷新；扫描根与排除规则在「系统设置 → 扫描根」中配置。扫描完成时间为本地时间，精确到秒。</span>
+        <span class="small muted">本列表仅显示源目录扫描结果，路径与各属性均为源文件信息；是否整理仅以「整理」状态标记。点击列头可对当前页按该列升序/降序排序。每 3 分钟自动刷新；扫描根与排除规则在「系统设置 → 扫描根」中配置。扫描完成时间为本地时间，精确到秒。</span>
       </div>
       <div v-if="!files.length" class="empty">尚未扫描到文件。配置扫描根后执行扫描。</div>
       <table v-else>
-        <thead><tr><th>ID</th><th>源文件路径</th><th>片名（文件名）</th><th>剧集数</th><th>容器</th><th>大小</th><th>扫描完成时间</th><th>扫描 / 匹配 / 整理</th></tr></thead>
+        <thead><tr>
+          <th class="sortable" @click="fileSort.toggle('path')">源文件路径<span class="sort-mark">{{ fileSort.mark('path') }}</span></th>
+          <th class="sortable" @click="fileSort.toggle('parsed_title')">片名（文件名）<span class="sort-mark">{{ fileSort.mark('parsed_title') }}</span></th>
+          <th class="sortable" @click="fileSort.toggle('parsed_episode')">剧集数<span class="sort-mark">{{ fileSort.mark('parsed_episode') }}</span></th>
+          <th class="sortable" @click="fileSort.toggle('ext')">容器<span class="sort-mark">{{ fileSort.mark('ext') }}</span></th>
+          <th class="sortable" @click="fileSort.toggle('size')">大小<span class="sort-mark">{{ fileSort.mark('size') }}</span></th>
+          <th class="sortable" @click="fileSort.toggle('scanned_at')">扫描完成时间<span class="sort-mark">{{ fileSort.mark('scanned_at') }}</span></th>
+          <th class="sortable" @click="fileSort.toggle('scan_state')">扫描 / 匹配 / 整理<span class="sort-mark">{{ fileSort.mark('scan_state') }}</span></th>
+        </tr></thead>
         <tbody>
-          <tr v-for="f in files" :key="f.id" style="cursor:pointer" @click="open(f)">
-            <td>{{ f.id }}</td><td class="path small">{{ f.path }}</td><td class="small">{{ f.parsed_title || '—' }}</td><td class="small">{{ episodeLabel(f) }}</td><td>{{ f.ext }}</td><td class="small">{{ fm(f.size || 0) }}</td>
+          <tr v-for="f in fileSort.sorted.value" :key="f.id" style="cursor:pointer" @click="open(f)">
+            <td class="path small">{{ f.path }}</td><td class="small">{{ f.parsed_title || '—' }}</td><td class="small">{{ episodeLabel(f) }}</td><td>{{ f.ext }}</td><td class="small">{{ fm(f.size || 0) }}</td>
             <td class="small">{{ scanTime(f.scanned_at) }}</td>
             <td class="small"><span class="tag">{{ f.scan_state }}</span><span class="tag" :class="f.match_state === 'Confirmed' ? 'ok' : 'warn'">{{ f.match_state }}</span><span class="tag" :class="f.organize_state === 'Organized' ? 'ok' : ''">{{ f.organize_state }}</span></td>
           </tr>
@@ -104,3 +115,8 @@ onUnmounted(() => {
     </div>
   </div>
 </template>
+<style scoped>
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover { color: var(--accent); }
+.sort-mark { color: var(--accent); }
+</style>

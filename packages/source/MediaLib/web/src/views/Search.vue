@@ -39,8 +39,8 @@ function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, ro
   <div>
     <h2 style="margin-top:0">媒体检索 <span class="small muted">FTS5 · 每部剧集/电影一行 · 点击列表行查看档案详情</span></h2>
     <div class="card">
-      <div class="toolbar">
-        <input v-model="q" class="grow" type="text" placeholder="输入片名、剧情片段、角色名或主演名（支持单字 / 两字 / 中英混合）" @keyup.enter="resetSearch" />
+      <div class="toolbar search-toolbar">
+        <input v-model="q" type="text" placeholder="输入片名、剧情片段、角色名或主演名（支持单字 / 两字 / 中英混合）" @keyup.enter="resetSearch" />
         <button class="btn primary" :disabled="loading" @click="resetSearch">检索</button>
         <button class="btn" @click="exportResult">导出</button>
       </div>
@@ -54,7 +54,7 @@ function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, ro
       <div class="toolbar"><span class="small muted">共 {{ data.total }} 部作品</span></div>
       <div v-if="!data.items.length" class="empty">没有匹配结果。可先到「文件清单」触发扫描并完成匹配。</div>
       <table v-else>
-        <thead><tr><th>片名</th><th>命中片名</th><th>发行日期</th><th>简介</th><th>主演</th><th>角色</th><th>状态</th></tr></thead>
+        <thead><tr><th>片名</th><th>命中片名</th><th class="date-col">发行日期</th><th class="overview-col">简介</th><th class="cast-col">主演</th><th class="roles-col">角色</th><th>状态</th></tr></thead>
         <tbody>
           <tr v-for="r in data.items" :key="r.key" @click="openDetail(r)" style="cursor:pointer" title="点击查看作品档案详情">
             <td>{{ r.parsedTitle }}</td>
@@ -64,10 +64,10 @@ function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, ro
               <div v-html="r.hitTitle || '—'" class="poster-hit"></div>
               <div class="muted small">{{ statusLabel[r.status] || r.status }}<template v-if="r.fileCount > 1"> · {{ r.fileCount }} 个文件</template></div>
             </td>
-            <td class="small">{{ r.releaseDate || '—' }}</td>
-            <td class="small">{{ r.overview || '—' }}</td>
-            <td class="small">{{ r.cast || '—' }}</td>
-            <td class="small">{{ r.roles || '—' }}</td>
+            <td class="small date-cell">{{ r.releaseDate || '—' }}</td>
+            <td class="small"><div class="clamp6 overview-text">{{ r.overview || '—' }}</div></td>
+            <td class="small"><div class="clamp6 cast-text">{{ r.cast || '—' }}</div></td>
+            <td class="small"><div class="clamp6 roles-text">{{ r.roles || '—' }}</div></td>
             <td class="small"><span class="tag" :class="r.status === 'Organized' ? 'ok' : ''">{{ statusLabel[r.status] || r.status }}</span><div class="muted small" v-if="r.fileCount > 1">{{ r.fileCount }} 个文件</div></td>
           </tr>
         </tbody>
@@ -78,6 +78,19 @@ function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, ro
   </div>
 </template>
 <style scoped>
+/* 检索工具栏：靠左、总宽不超过页面 60%，不再由输入框撑满整行 */
+.search-toolbar { max-width: 60%; }
+.search-toolbar input[type=text] { flex: 1 1 auto; min-width: 220px; }
+/* 列表列头：居中、黑色加粗 */
+table th { text-align: center; color: #000000; font-weight: 700; white-space: nowrap; }
+/* 发行日期单行完整显示；简介/主演/角色限制为 6 行，列宽相应收窄 */
+.date-col { width: 132px; }
+.date-cell { white-space: nowrap; }
+.overview-col { width: 300px; }
+.cast-col, .roles-col { width: 160px; }
+.clamp6 { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.overview-text { max-width: 300px; }
+.cast-text, .roles-text { max-width: 160px; }
 /* 命中片名列：封面在上（2:3）、命中片名与状态在下，整体居中 */
 .poster-cell { width: 132px; text-align: center; vertical-align: top; }
 .poster-frame { width: 84px; height: 126px; margin: 0 auto 8px; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: #eef0f4; }

@@ -5,6 +5,7 @@ import { useAppStore } from '../stores/app'
 import Pager from '../components/Pager.vue'
 import FileNameRulesDialog from '../components/FileNameRulesDialog.vue'
 import { usePaging } from '../composables/usePaging'
+import { useTableSort } from '../composables/useTableSort'
 
 const store = useAppStore()
 // 文件名规则悬浮框：候选对照板块右上角按钮呼出
@@ -36,7 +37,9 @@ const filteredOrganized = computed(() => {
       .some(v => (v || '').toString().toLowerCase().includes(q)))
 })
 const pendingPaging = usePaging(filteredPending), candidatePaging = usePaging(candidates)
-const organizedPaging = usePaging(filteredOrganized)
+// 已整理列表：先按列头排序再分页，排序对全部已整理记录生效
+const organizedSort = useTableSort(filteredOrganized)
+const organizedPaging = usePaging(computed(() => organizedSort.sorted.value))
 const autoRunning = ref(false), autoResult = ref<any>(null)
 // 自动处理：入队后在独立后台线程执行，前端通过 SignalR 进度 + 轮询任务状态展示进度
 const autoTaskId = ref(''), autoStatus = ref<any>(null), autoPollTimer = ref<any>(null)
@@ -298,8 +301,8 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
   <div>
     <h2 style="margin-top:0">匹配待办与人工确认 <span class="small muted">P-06 / FR-05</span></h2>
     <div class="card">
-      <div class="card-head">
-        <h3>自动处理</h3>
+      <div class="card-head" style="justify-content:flex-start;gap:16px">
+        <h3 style="margin:0">自动处理</h3>
         <div class="toolbar" style="gap:6px">
           <button class="btn" v-if="autoRunning" @click="cancelAuto">取消</button>
           <button class="btn primary" :disabled="autoRunning || !store.can('match') || !store.can('organize') || !pending.length" @click="autoProcess">
@@ -338,11 +341,11 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
         <div v-if="!filteredPending.length" class="empty">{{ pendingQuery.trim() ? '没有符合搜索条件的待确认文件。' : '没有待确认的匹配任务。' }}</div>
         <table v-else><thead><tr>
           <th style="width:34px"><input type="checkbox" :checked="allPageSelected()" :indeterminate.prop="somePageSelected() && !allPageSelected()" @change="toggleAll(($event.target as HTMLInputElement).checked)" title="全选/取消本页" /></th>
-          <th>ID</th><th>路径</th><th>作品名</th><th>状态</th><th>候选</th><th></th>
+          <th>路径</th><th>作品名</th><th>状态</th><th>候选</th><th></th>
         </tr></thead><tbody>
           <tr v-for="f in pendingPaging.paged.value" :key="f.id">
             <td><input type="checkbox" :checked="selected.has(f.id)" @change="toggleSelected(f.id, ($event.target as HTMLInputElement).checked)" /></td>
-            <td>{{ f.id }}</td><td class="path small">{{ f.path }}</td><td class="small">{{ f.hit_title || '—' }}</td><td><span class="tag warn">{{ f.match_state }}</span></td>
+            <td class="path small">{{ f.path }}</td><td class="small">{{ f.hit_title || '—' }}</td><td><span class="tag warn">{{ f.match_state }}</span></td>
             <td class="small">{{ f.candidates ?? 0 }}</td>
             <td>
               <span class="row-actions">
@@ -423,11 +426,11 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
       <div v-if="!filteredConfirmed.length" class="empty">{{ confirmedQuery.trim() ? '没有符合搜索条件的待整理文件。' : '没有待整理的已确认文件。' }}</div>
       <table v-else><thead><tr>
         <th style="width:34px"><input type="checkbox" :checked="allConfirmedSelected()" :indeterminate.prop="someConfirmedSelected() && !allConfirmedSelected()" @change="toggleAllConfirmed(($event.target as HTMLInputElement).checked)" title="全选/取消本页" /></th>
-        <th>ID</th><th>路径</th><th>命中片名</th><th>状态</th>
+        <th>路径</th><th>命中片名</th><th>状态</th>
       </tr></thead><tbody>
         <tr v-for="f in confirmedPaging.paged.value" :key="f.id">
           <td><input type="checkbox" :checked="confirmedSelected.has(f.id)" @change="toggleConfirmed(f.id, ($event.target as HTMLInputElement).checked)" /></td>
-          <td>{{ f.id }}</td><td class="path small">{{ f.path }}</td><td class="small">{{ f.hit_title || '—' }}</td>
+          <td class="path small">{{ f.path }}</td><td class="small">{{ f.hit_title || '—' }}</td>
           <td><span class="tag ok">{{ f.match_state }}</span></td>
         </tr>
       </tbody></table>
@@ -444,15 +447,18 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
           </button>
         </div>
       </div>
-      <div class="small muted" style="margin-bottom:8px">来源文件是扫描登记的原始路径，落盘路径是上次整理的实际目标；整理方式含 Copy / HardLink / Move / Skip。重整理会统一为所选文件重新指定作品，并从当前落盘文件移动到新路径（不复制副本）；目标冲突按配置的冲突策略处理，落盘后不可撤销。</div>
+      <div class="small muted" style="margin-bottom:8px">来源文件是扫描登记的原始路径，落盘路径是上次整理的实际目标；整理方式含 Copy / HardLink / Move / Skip。点击列头可按该列升序/降序排序（对全部已整理记录生效）。重整理会统一为所选文件重新指定作品，并从当前落盘文件移动到新路径（不复制副本）；目标冲突按配置的冲突策略处理，落盘后不可撤销。</div>
       <div v-if="!filteredOrganized.length" class="empty">{{ organizedQuery.trim() ? '没有符合搜索条件的已整理文件。' : '暂无已整理落盘文件。' }}</div>
       <table v-else><thead><tr>
         <th style="width:34px"><input type="checkbox" :checked="allOrganizedSelected()" :indeterminate.prop="someOrganizedSelected() && !allOrganizedSelected()" @change="toggleAllOrganized(($event.target as HTMLInputElement).checked)" title="全选/取消本页" /></th>
-        <th>ID</th><th>来源文件</th><th>落盘路径</th><th>作品</th><th>整理方式</th><th>落盘时间</th>
+        <th class="sortable" @click="organizedSort.toggle('source_path')">来源文件<span class="sort-mark">{{ organizedSort.mark('source_path') }}</span></th>
+        <th class="sortable" @click="organizedSort.toggle('target_path')">落盘路径<span class="sort-mark">{{ organizedSort.mark('target_path') }}</span></th>
+        <th class="sortable" @click="organizedSort.toggle('hit_title')">作品<span class="sort-mark">{{ organizedSort.mark('hit_title') }}</span></th>
+        <th class="sortable" @click="organizedSort.toggle('organize_op')">整理方式<span class="sort-mark">{{ organizedSort.mark('organize_op') }}</span></th>
+        <th class="sortable" @click="organizedSort.toggle('organized_at')">落盘时间<span class="sort-mark">{{ organizedSort.mark('organized_at') }}</span></th>
       </tr></thead><tbody>
         <tr v-for="f in organizedPaging.paged.value" :key="f.id">
           <td><input type="checkbox" :checked="organizedSelected.has(f.id)" @change="toggleOrganized(f.id, ($event.target as HTMLInputElement).checked)" /></td>
-          <td>{{ f.id }}</td>
           <td class="path small">{{ f.source_path }}</td>
           <td class="path small">{{ f.target_path || '—' }}</td>
           <td class="small">{{ f.hit_title || '—' }}</td>
@@ -503,6 +509,9 @@ onUnmounted(() => { stopAutoPoll(); stopOrgPoll() })
   </div>
 </template>
 <style scoped>
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover { color: var(--accent); }
+.sort-mark { color: var(--accent); }
 /* 候选封面小图：置于片名上方，便于区分同名检索结果 */
 .candidate-poster { margin-bottom:8px; }
 .candidate-poster img { display:block; width:72px; height:104px; object-fit:cover; border-radius:4px; border:1px solid var(--line); background:var(--panel); }
