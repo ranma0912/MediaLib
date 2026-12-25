@@ -15,9 +15,9 @@ async function submit() {
   try {
     await api.post('/api/auth/force-change-password', { newPassword: newPassword.value })
     store.user.mustChangePassword = false
-    store.notify('密码已修改，现在可以使用系统了')
+    store.notify('密码已修改，接下来请确认首次部署关键配置')
     startProgressHub()
-    router.push('/')
+    router.push('/setup-guide')
   } catch (e: any) {
     error.value = e instanceof ApiFailure ? e.message : (e?.message || '修改失败，请重试')
   } finally { busy.value = false }

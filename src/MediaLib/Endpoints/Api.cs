@@ -392,18 +392,45 @@ public static class Api
             ctx.Require("view");
             return Ok(await db.QueryAsync("SELECT * FROM works ORDER BY id DESC LIMIT $p0", Qi(ctx, "size", 50)), ctx);
         });
-        // 单作品档案详情：供媒体检索列表点击后弹出的详情框加载完整字段。
-        app.MapGet("/api/works/{id:long}", async (long id, HttpContext ctx, Db db) =>
+        // 单作品档案详情：供媒体检索列表点击后弹出的详情框加载完整字段（含入库封面标记）。
+        app.MapGet("/api/works/{id:long}", async (long id, HttpContext ctx, Db db, PosterService posters) =>
         {
             ctx.Require("view");
             var rows = await db.QueryAsync("SELECT * FROM works WHERE id=$p0", id);
             if (rows.Count == 0) throw new AppException("E-WORK", "作品档案不存在", 404);
+            rows[0]["hasPoster"] = (await posters.ExistingIdsAsync([id])).Count > 0;
             return Ok(rows[0], ctx);
         });
-        app.MapGet("/api/works/{id:long}/episodes", async (long id, HttpContext ctx, Db db) =>
+        app.MapGet("/api/works/{id:long}/episodes", async (long id, HttpContext ctx, Db db, ParserService parser) =>
         {
             ctx.Require("view");
-            return Ok(await db.QueryAsync("SELECT * FROM episodes WHERE work_id=$p0 ORDER BY season_no,episode_no", id), ctx);
+            var eps = await db.QueryAsync("SELECT * FROM episodes WHERE work_id=$p0 ORDER BY season_no,episode_no", id);
+            // 已整理文件按原始扫描文件名解析季/集（与整理链路同一 ParserService），落盘路径取 organize_target。
+            var files = await db.QueryAsync(@"SELECT f.path,f.organize_target,f.organize_op,f.organized_at
+                FROM media_files f
+                WHERE f.flow_stage='Organized' AND f.organize_state='Organized'
+                  AND EXISTS (SELECT 1 FROM match_records m WHERE m.media_file_id=f.id AND m.state='Selected' AND m.work_id=$p0)
+                ORDER BY f.organized_at,f.id", id);
+            var byEp = new Dictionary<(int Season, double Episode), List<object>>();
+            foreach (var f in files)
+            {
+                var parsed = parser.Parse(f["path"] as string ?? "");
+                if (!parsed.Episode.HasValue) continue;
+                var key = (parsed.Season ?? 1, parsed.Episode.Value);
+                if (!byEp.TryGetValue(key, out var list)) byEp[key] = list = new List<object>();
+                var full = f["organize_target"] as string;
+                if (string.IsNullOrWhiteSpace(full)) full = f["path"] as string ?? "";
+                list.Add(new { path = full, file_name = Path.GetFileName(full), organize_op = f["organize_op"], organized_at = f["organized_at"] });
+            }
+            foreach (var e in eps)
+            {
+                var list = new List<object>();
+                if (e["season_no"] != null && e["episode_no"] != null &&
+                    byEp.TryGetValue((Convert.ToInt32(e["season_no"]), Convert.ToDouble(e["episode_no"])), out var found))
+                    list = found;
+                e["organized_files"] = list;
+            }
+            return Ok(eps, ctx);
         });
         app.MapGet("/api/works/{id:long}/cast", async (long id, HttpContext ctx, Db db) =>
         {
@@ -412,17 +439,6 @@ public static class Api
               WHERE r.work_id=$p0 AND TRIM(p.name)<>'' AND TRIM(COALESCE(r.role_name,''))<>''
               GROUP BY p.name,r.role_name ORDER BY MIN(r.id)", id), ctx);
         });
-        app.MapPatch("/api/works/{id:long}", async (long id, HttpContext ctx, Db db, AuthService auth) =>
-        {
-            ctx.Require("match");
-            var b = await Body(ctx);
-            await db.ExecuteAsync("UPDATE works SET title=COALESCE($p0,title),overview=COALESCE($p1,overview),protected_fields=$p2 WHERE id=$p3",
-                string.IsNullOrEmpty(S(b, "title")) ? null : S(b, "title"),
-                string.IsNullOrEmpty(S(b, "overview")) ? null : S(b, "overview"), S(b, "protectedFields", "[]"), id);
-            await auth.AuditAsync(ctx, "字段编辑", "work:" + id, "成功");
-            return Ok(new { updated = true }, ctx);
-        });
-
         // 检索关键词对照缓存：取代旧的来源缓存管理接口，旧 /api/caches 已废弃。
         app.MapGet("/api/keyword-cache", async (HttpContext ctx, KeywordIndexService keywords) =>
         {

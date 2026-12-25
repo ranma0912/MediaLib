@@ -1,13 +1,32 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, nextTick } from 'vue'
+import { useRoute } from 'vue-router'
 import { api } from '../api/client'
 import { useAppStore } from '../stores/app'
 import ComboBox from '../components/ComboBox.vue'
 import Pager from '../components/Pager.vue'
 import { usePaging } from '../composables/usePaging'
 
-const store = useAppStore()
+const store = useAppStore(), route = useRoute()
 const items = ref<any[]>([]), draft = ref<Record<string,string>>({}), tab = ref('scan')
+let focusTimer: ReturnType<typeof setTimeout> | null = null
+// 从「首次部署导航」跳转过来时，按 tab / focus 参数切换标签并高亮滚动到指定配置项。
+function applyRouteFocus() {
+  const t = String(route.query.tab || '')
+  if (t && tabs.some(x => x.key === t)) tab.value = t
+  const focus = String(route.query.focus || '')
+  if (!focus) return
+  nextTick(() => {
+    const el = document.querySelector<HTMLElement>(`.config-row[data-key="${focus.replace(/"/g, '\\"')}"]`)
+    if (!el) return
+    if (focusTimer) clearTimeout(focusTimer)
+    el.classList.remove('focus-flash')
+    void el.offsetWidth
+    el.classList.add('focus-flash')
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    focusTimer = setTimeout(() => el.classList.remove('focus-flash'), 3500)
+  })
+}
 
 // 服务重启（仅 R4 可见本页）
 const restartInfo = ref<any>({ mode: 'process', serviceName: 'MediaLib' })
@@ -154,6 +173,8 @@ async function load() {
     draft.value = Object.fromEntries(cfg.items.map((i: any) => [i.group + '.' + i.key, i.value || '']))
     store.pendingRestart = cfg.pendingRestart
     store.configVersion = cfg.version
+    await nextTick()
+    applyRouteFocus()
   } catch (e) { store.error(e) }
 }
 // 配置输入合规校验（与后端 ConfigValidator 同构）：key -> 错误说明
@@ -318,13 +339,14 @@ async function changePassword() {
     store.notify('密码已修改')
   } catch (e) { store.error(e) } finally { savingPwd.value = false }
 }
-onMounted(() => { load(); loadRestartInfo(); loadUsers() })
+onMounted(() => { applyRouteFocus(); load(); loadRestartInfo(); loadUsers() })
 </script>
 <template>
   <div>
     <h2 style="margin-top:0">系统设置 <span class="small muted">P-15 ～ P-20 · 全部配置落库（BackendConfig），后端启动时读取、运行时热加载</span></h2>
     <div class="card">
       <div class="toolbar">
+        <router-link to="/setup-guide" class="btn">首次部署导航</router-link>
         <button class="btn primary" @click="save">保存并热加载</button>
         <button class="btn" @click="exportConfig">导出配置（凭据脱敏）</button>
         <button class="btn" @click="importConfig">导入配置</button>
@@ -334,7 +356,7 @@ onMounted(() => { load(); loadRestartInfo(); loadUsers() })
       <div class="tabs">
         <div v-for="t in tabs" :key="t.key" class="tab" :class="{active:tab===t.key}" @click="tab=t.key">{{ t.label }}</div>
       </div>
-      <div v-for="i in visible" :key="i.group+'.'+i.key" class="config-row" :class="{ invalid: !!configIssues[i.group+'.'+i.key] }" style="border-bottom:1px solid var(--line);padding:10px 0;display:grid;grid-template-columns:260px 1fr;gap:12px;align-items:start">
+      <div v-for="i in visible" :key="i.group+'.'+i.key" :data-key="i.group+'.'+i.key" class="config-row" :class="{ invalid: !!configIssues[i.group+'.'+i.key] }" style="border-bottom:1px solid var(--line);padding:10px 0;display:grid;grid-template-columns:260px 1fr;gap:12px;align-items:start">
         <div>
           <div class="small"><strong>{{ labelOf(i.group + '.' + i.key) }}</strong></div>
           <div class="path small muted">{{ i.group }}.{{ i.key }}</div>
@@ -427,3 +449,8 @@ onMounted(() => { load(); loadRestartInfo(); loadUsers() })
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 首次部署导航跳转定位高亮 */
+.config-row.focus-flash { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; background: var(--accent-soft); }
+</style>

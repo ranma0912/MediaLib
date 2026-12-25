@@ -16,6 +16,7 @@ const routes = [
   // 旧「缓存与维护」页整体下线，仅保留检索对照缓存管理；旧链接重定向避免书签失效。
   { path: '/maintenance', redirect: '/keyword-cache' },
   { path: '/keyword-cache', name: 'keyword-cache', component: () => import('../views/KeywordCache.vue'), meta: { title: '检索关键词对照缓存', permission: 'config' } },
+  { path: '/setup-guide', name: 'first-deploy-guide', component: () => import('../views/FirstDeployGuide.vue'), meta: { title: '首次部署 · 关键配置导航', permission: 'config' } },
   { path: '/settings', name: 'settings', component: () => import('../views/Settings.vue'), meta: { title: 'P-15～P-20 系统设置', permission: 'config' } },
   { path: '/audit', name: 'audit', component: () => import('../views/Audit.vue'), meta: { title: 'P-19 审计记录', permission: 'audit' } },
   { path: '/about', name: 'about', component: () => import('../views/About.vue'), meta: { title: 'P-20 关于', permission: 'view' } }
