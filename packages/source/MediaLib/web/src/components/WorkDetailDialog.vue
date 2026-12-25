@@ -14,20 +14,16 @@ const episodes = ref<any[]>([])
 const cast = ref<any[]>([])
 const episodePaging = usePaging(episodes)
 const loading = ref(true)
-const editTitle = ref('')
-const editOverview = ref('')
-const saving = ref(false)
 
 // 检索结果里的命中片名带高亮标记，档案弹窗只展示纯文本。
 function plain(v: any) { return String(v || '').replace(/<[^>]*>/g, '') }
+const posterSrc = (workId: number) => `/api/search/poster?workId=${workId}`
 
 async function load() {
   if (!props.workId) { loading.value = false; return }
   loading.value = true
   try {
     work.value = await api.get(`/api/works/${props.workId}`)
-    editTitle.value = work.value.title || ''
-    editOverview.value = work.value.overview || ''
     const [ep, ca] = await Promise.all([
       api.get(`/api/works/${props.workId}/episodes`),
       api.get(`/api/works/${props.workId}/cast`)
@@ -35,20 +31,6 @@ async function load() {
     episodes.value = Array.isArray(ep) ? ep : []
     cast.value = Array.isArray(ca) ? ca : []
   } catch (e) { store.error(e) } finally { loading.value = false }
-}
-
-async function save() {
-  if (!work.value) return
-  saving.value = true
-  try {
-    await api.patch(`/api/works/${props.workId}`, {
-      title: editTitle.value,
-      overview: editOverview.value,
-      protectedFields: '["title","overview"]'
-    })
-    store.notify('字段已保存并标记人工编辑保护')
-    await load()
-  } catch (e) { store.error(e) } finally { saving.value = false }
 }
 
 function onKey(e: KeyboardEvent) { if (e.key === 'Escape') emit('close') }
@@ -67,7 +49,11 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
         <div class="wd-body">
           <div v-if="loading" class="empty">正在加载档案…</div>
           <template v-else-if="work">
-            <div class="wd-title">{{ work.title }}</div>
+            <div class="wd-title-row">
+              <div v-if="work.hasPoster" class="wd-poster"><img :src="posterSrc(workId)" :alt="work.title" /></div>
+              <div v-else class="wd-poster wd-poster-empty">无封面</div>
+              <div class="wd-title">{{ work.title }}</div>
+            </div>
             <div class="kv">
               <div class="k">原名</div><div>{{ work.original_title || '—' }}</div>
               <div class="k">类型 / 年份</div><div><span class="tag">{{ work.type }}</span> {{ work.year || '—' }}</div>
@@ -78,18 +64,22 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
               <div class="k">保护字段</div><div class="small">{{ work.protected_fields || '无' }}</div>
               <div class="k">简介</div><div class="small">{{ work.overview || '—' }}</div>
             </div>
-            <div v-if="store.can('match')" class="wd-edit">
-              <label class="small muted">发行片名（人工编辑受保护）</label>
-              <input v-model="editTitle" type="text" style="width:100%" />
-              <label class="small muted" style="display:block;margin-top:8px">简介</label>
-              <textarea v-model="editOverview" rows="3" style="width:100%"></textarea>
-              <button class="btn primary" style="margin-top:10px" :disabled="saving" @click="save">保存字段</button>
-            </div>
             <h3>剧集（{{ episodes.length }}）</h3>
             <div v-if="!episodes.length" class="small muted">无剧集信息。</div>
             <template v-else>
-              <table><thead><tr><th>S</th><th>E</th><th>剧集名</th></tr></thead><tbody>
-                <tr v-for="e in episodePaging.paged.value" :key="e.id"><td>{{ e.season_no }}</td><td>{{ e.episode_no }}</td><td class="small">{{ e.title }}</td></tr>
+              <table class="wd-ep-table"><thead><tr><th class="ep-no">S</th><th class="ep-no">E</th><th class="ep-name">剧集名</th><th>已整理文件</th></tr></thead><tbody>
+                <tr v-for="e in episodePaging.paged.value" :key="e.id">
+                  <td class="ep-no">{{ e.season_no }}</td><td class="ep-no">{{ e.episode_no }}</td><td class="small">{{ e.title }}</td>
+                  <td class="small wd-ep-files">
+                    <template v-if="e.organized_files && e.organized_files.length">
+                      <div v-for="(f,i) in e.organized_files" :key="i" class="wd-ep-file">
+                        <div class="wd-ep-file-name">{{ f.file_name }}</div>
+                        <div class="wd-ep-file-path">{{ f.path }}</div>
+                      </div>
+                    </template>
+                    <span v-else class="muted">—</span>
+                  </td>
+                </tr>
               </tbody></table>
               <Pager :total="episodePaging.total.value" v-model:page="episodePaging.page.value" :page-size="30" />
             </template>
@@ -115,13 +105,23 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 
 <style scoped>
 .wd-mask { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(17,24,39,.55); }
-.wd-dialog { width: min(920px,100%); max-height: 86vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 18px 60px rgba(16,24,40,.35); overflow: hidden; }
+.wd-dialog { width: min(1100px,100%); max-height: 86vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 18px 60px rgba(16,24,40,.35); overflow: hidden; }
 .wd-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .wd-head h3 { margin: 0; font-size: 16px; }
 .wd-body { padding: 16px 18px 22px; overflow: auto; }
-.wd-title { font-size: 20px; font-weight: 700; margin-bottom: 12px; }
+/* 标题左侧封面样张：96×144（2:3 竖版），无封面显示同尺寸虚线占位 */
+.wd-title-row { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 12px; }
+.wd-poster { width: 96px; height: 144px; flex: none; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #eef0f4; }
+.wd-poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.wd-poster-empty { display: flex; align-items: center; justify-content: center; border-style: dashed; background: #fafbfc; color: #b6bdc9; font-size: 12px; }
+.wd-title { font-size: 20px; font-weight: 700; line-height: 1.4; padding-top: 2px; }
+/* 剧集表：已整理文件列显示文件名与完整落盘路径 */
+.wd-ep-table { table-layout: fixed; }
+.wd-ep-table .ep-no { width: 56px; text-align: center; }
+.wd-ep-table .ep-name { width: 240px; }
+.wd-ep-file + .wd-ep-file { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.wd-ep-file-name { font-weight: 600; word-break: break-all; }
+.wd-ep-file-path { color: var(--muted); font-family: Consolas, monospace; font-size: 11px; word-break: break-all; }
 .wd-body h3 { font-size: 14px; margin: 18px 0 8px; }
-.wd-edit { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
-.wd-edit label { display: block; margin: 8px 0 4px; }
 .wd-nohit { padding: 10px 14px; margin-bottom: 14px; border-radius: 8px; background: #fff7ed; color: #b45309; font-size: 13px; }
 </style>

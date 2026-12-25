@@ -53,11 +53,12 @@ function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, ro
       </div>
       <div class="toolbar"><span class="small muted">共 {{ data.total }} 部作品</span></div>
       <div v-if="!data.items.length" class="empty">没有匹配结果。可先到「文件清单」触发扫描并完成匹配。</div>
-      <table v-else>
-        <thead><tr><th>片名</th><th>命中片名</th><th class="date-col">发行日期</th><th class="overview-col">简介</th><th class="cast-col">主演</th><th class="roles-col">角色</th><th>状态</th></tr></thead>
+      <div v-else class="table-scroll">
+      <table class="search-table">
+        <thead><tr><th class="title-col">片名</th><th class="hit-col">命中片名</th><th class="date-col">发行日期</th><th class="overview-col">简介</th><th class="cast-col">主演</th><th class="roles-col">角色</th><th class="status-col">状态</th></tr></thead>
         <tbody>
           <tr v-for="r in data.items" :key="r.key" @click="openDetail(r)" style="cursor:pointer" title="点击查看作品档案详情">
-            <td>{{ r.parsedTitle }}</td>
+            <td class="title-cell">{{ r.parsedTitle }}</td>
             <td class="poster-cell">
               <div v-if="r.hasPoster && r.workId" class="poster-frame"><img :src="posterSrc(r.workId)" :alt="r.hitTitle" loading="lazy" /></div>
               <div v-else class="poster-placeholder">无封面</div>
@@ -72,6 +73,7 @@ function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, ro
           </tr>
         </tbody>
       </table>
+      </div>
       <Pager :total="data.total" v-model:page="page" :page-size="30" @update:page="search" />
     </div>
     <WorkDetailDialog v-if="dialog" :work-id="dialog.workId" :file-row="dialog.row" @close="dialog = null" />
@@ -83,16 +85,22 @@ function openDetail(r: any) { dialog.value = { workId: Number(r.workId) || 0, ro
 .search-toolbar input[type=text] { flex: 1 1 auto; min-width: 220px; }
 /* 列表列头：居中、黑色加粗 */
 table th { text-align: center; color: #000000; font-weight: 700; white-space: nowrap; }
-/* 发行日期单行完整显示；简介/主演/角色限制为 6 行，列宽相应收窄 */
+/* 固定布局：命中片名列 132px，片名列限定为它的 3 倍；简介列为唯一弹性列，随列表宽度伸缩 */
+.table-scroll { overflow-x: auto; }
+.search-table { --hit-col: 132px; table-layout: fixed; width: 100%; min-width: 1280px; }
+.title-col { width: calc(var(--hit-col) * 3); }
+.title-cell { word-break: break-word; overflow-wrap: anywhere; }
+.hit-col { width: var(--hit-col); }
+/* 发行日期单行完整显示；简介弹性、主演/角色固定并限制为 6 行 */
 .date-col { width: 132px; }
 .date-cell { white-space: nowrap; }
-.overview-col { width: 300px; }
+.overview-col { width: auto; }
 .cast-col, .roles-col { width: 160px; }
+.status-col { width: 100px; }
 .clamp6 { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
-.overview-text { max-width: 300px; }
 .cast-text, .roles-text { max-width: 160px; }
 /* 命中片名列：封面在上（2:3）、命中片名与状态在下，整体居中 */
-.poster-cell { width: 132px; text-align: center; vertical-align: top; }
+.poster-cell { width: var(--hit-col); text-align: center; vertical-align: top; }
 .poster-frame { width: 84px; height: 126px; margin: 0 auto 8px; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: #eef0f4; }
 .poster-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .poster-placeholder { width: 84px; height: 126px; margin: 0 auto 8px; border: 1px dashed var(--line); border-radius: 5px; background: #fafbfc; color: #b6bdc9; display: flex; align-items: center; justify-content: center; font-size: 12px; }

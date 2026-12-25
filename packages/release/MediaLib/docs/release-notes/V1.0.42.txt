@@ -1,0 +1,30 @@
+MediaLib 版本发布说明
+========================================
+版本        : V1.0.42（作品档案详情与首次部署导航优化版）
+发布日期    : 2026-12-25
+交付包      : MediaLib-发布包-V1.0.42.zip / MediaLib-源码包-V1.0.42.zip
+对应说明    : docs/release-notes/V1.0.42.txt
+
+一、新增
+- 首次部署导航（/setup-guide，系统组新增入口，需 config 权限）：保留首次登录修改密码，改密成功后自动跳转本页；集中列出 8 组关键配置——扫描根目录、TMDB Bearer 令牌、TMDB API 密钥、AniDB UDP 凭据、命名模板、整理目标根目录、默认整理策略、是否启用实时监控。显示当前配置状态与值（凭据仅显示已/未设置，不回显），必配项标「待配置/已配置」；点击「前往设置」直达系统设置对应标签页并滚动高亮目标项 3.5 秒；系统设置页顶部增加返回导航入口。
+- 作品档案详情页标题左侧增加封面图样张：96×144（2:3 竖版），无封面时显示同尺寸虚线占位；详情弹窗宽度 920px → 1100px。
+- 作品档案详情页剧集列表新增「已整理文件」列：显示每集关联已整理文件的文件名与完整落盘路径（按原始扫描文件名解析季/集，落盘路径取 organize_target，仅统计关联本作品且 flow_stage/organize_state=Organized 的文件）。后端 GET /api/works/{id} 增加 hasPoster 字段；GET /api/works/{id}/episodes 每集增加 organized_files 数组（path/file_name/organize_op/organized_at）。
+
+二、修复
+- 媒体检索列表片名列过长挤压其他列：片名列宽限定为命中片名列（132px）的 3 倍（396px），列表改为 table-layout:fixed；简介列改为唯一弹性列（width:auto），随列表宽度变化伸缩；表格最小宽度 1280px 并支持横向滚动。发行日期仍 132px 单行显示、主演/角色各 160px 限 6 行、列头居中黑色加粗、搜索框靠左不超 60% 的布局保持不变。
+
+三、变更
+- 作品详情移除编辑功能：前端删除标题/简介编辑框、保存按钮与 protectedFields 写回，档案详情改为只读；后端同步删除 PATCH /api/works/{id:long}（含「字段编辑」审计），避免绕过既有确认/整理流程直接改写档案字段。
+- 后端 DLL SHA256=0c3c148cca0137150c9ecb1539797e393b37727ee1e2fcd3b5cf19c8037e60b9（由 V1.0.39 的 5541fe53… 更新）；数据库 schema 无变化；6 个部署脚本无改动，端口仍为 http://0.0.0.0:5080。
+- 前端入口 index-CLXBhPaS.js、index-Cq2493Si.css、Search-DGe2JuXY.js、Search-CfOHQAS2.css、Settings-C0bs2ilg.js、Settings-12vYUPMG.css、FirstDeployGuide-ey9PxEmf.js、FirstDeployGuide-BsQeety0.css、ForceChangePassword--hALEGJh.js 等；新增路由 /setup-guide。
+
+四、升级注意事项
+- 本次含后端接口增删（新增 hasPoster/organized_files，删除 PATCH /api/works/{id}），须整包升级：先彻底停止旧服务/进程（确认无 MediaLib.exe、Windows 服务已停止），再解压覆盖；禁止单独替换 DLL 热修复。无数据库 schema 变更，app_data 保留即可。
+- 含前端变化：更新后请关闭浏览器标签页重新打开，以加载新的 JS/CSS chunk；旧页面残留会导致新导航、列宽与详情封面未生效。
+- 首次部署用户首次登录改密后自动进入「首次部署导航」，按 8 组清单确认关键参数即可投入使用；存量用户可从左侧「系统 → 首次部署导航」或系统设置页顶部随时进入。
+
+五、验证记录
+- 后端 dotnet build -t:Rebuild -c Release 强制全量编译通过，三处 DLL SHA256=0c3c148c… 一致；DLL 内含 organized_files/hasPoster，旧「字段编辑」字符串已不存在。
+- 前端 npm run build 通过，dist 27 文件（assets 25 + index.html + bw.ico），入口 index-CLXBhPaS.js，无旧 chunk 残留。
+- wwwroot 四处从干净 dist 重建，逐文件 .br/.gz 生成并校验 gz 解压一致、index.html 引用齐全（81 文件四处一致）；MediaLib.staticwebassets.endpoints.json 采用 Publish 版 270 端点，新 chunk 映射正确。
+- 8050 隔离实例验证：health 200、新资源 200、登录与关键接口返回数据；生产 5080 全程未升级、未触碰。

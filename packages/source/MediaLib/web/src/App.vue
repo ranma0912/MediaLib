@@ -25,6 +25,7 @@ const groups = [
     { path: '/keyword-cache', label: '检索缓存', icon: '⚡', permission: 'config' }
   ] },
   { name: '系统', items: [
+    { path: '/setup-guide', label: '首次部署导航', icon: '✦', permission: 'config' },
     { path: '/settings', label: '系统设置', icon: '⚙', permission: 'config' },
     { path: '/audit', label: '审计记录', icon: '⛨', permission: 'audit' },
     { path: '/about', label: '关于', icon: 'ⓘ' }
